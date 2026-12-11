@@ -45,7 +45,7 @@ export function chunkBlocks(blocks: Block[]): Chunk[] {
     }
     if (block.kind === 'table') {
       flush(false);
-      chunks.push(...chunkTable(block.rows, block.caption, block.page, heading));
+      for (const c of chunkTable(block.rows, block.caption, block.page, heading)) chunks.push(c);
       continue;
     }
     for (const piece of splitLong(block.text)) {
@@ -62,7 +62,9 @@ export function chunkBlocks(blocks: Block[]): Chunk[] {
 
 function chunkTable(rows: string[][], caption: string | undefined, page: number | null, heading: string | null): Chunk[] {
   if (!rows.length) return [];
-  const width = Math.max(...rows.map((r) => r.length));
+  // A loop, not Math.max(...rows): spreading 200k rows overflows the call stack.
+  let width = 0;
+  for (const r of rows) width = Math.max(width, r.length);
   const fmt = (r: string[]) => '| ' + Array.from({ length: width }, (_, i) => (r[i] ?? '').replace(/\|/g, '/')).join(' | ') + ' |';
   const header = fmt(rows[0]!);
   const sep = '|' + ' --- |'.repeat(width);

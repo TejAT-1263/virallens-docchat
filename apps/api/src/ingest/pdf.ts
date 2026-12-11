@@ -10,10 +10,16 @@ interface Item {
   size: number;
 }
 
+interface Cell {
+  text: string;
+  x0: number;
+  x1: number;
+}
+
 interface Line {
   y: number;
   size: number;
-  cells: string[];
+  cells: Cell[];
   text: string;
 }
 
@@ -71,12 +77,18 @@ export async function parsePdf(data: Uint8Array, maxPages: number): Promise<Pars
 
   pageLines.forEach((lines, i) => {
     const pageNo = i + 1;
-    const kept = lines.filter((l) => !repeated.has(normalizeForRepeat(l.text)));
+    // Only the top two and bottom two lines can be running headers/footers.
+    const kept = lines.filter((l, idx) => {
+      const atEdge = idx < 2 || idx >= lines.length - 2;
+      return !(atEdge && repeated.has(normalizeForRepeat(l.text)));
+    });
     if (kept.reduce((n, l) => n + l.text.length, 0) < 20) emptyPages.push(pageNo);
-    blocks.push(...linesToBlocks(kept, pageNo, bodySize));
+    for (const b of linesToBlocks(kept, pageNo, bodySize)) blocks.push(b);
   });
+  joinPageSpanningTables(blocks);
 
-  const totalChars = blocks.reduce((n, b) => n + (b.kind === 'table' ? b.rows.flat().join(' ').length : b.text.length), 0);
+  let totalChars = 0;
+  for (const b of blocks) totalChars += b.kind === 'table' ? b.rows.reduce((n, r) => n + r.join(' ').length, 0) : b.text.length;
   if (totalChars < 50) {
     throw new IngestError(
       'No selectable text was found. This looks like a scanned or image-only PDF; OCR is not supported in this version.',
@@ -104,26 +116,86 @@ function buildLines(items: Item[]): Line[] {
   }
   return groups.map((g) => {
     g.sort((a, b) => a.x - b.x);
-    const size = Math.max(...g.map((i) => i.size));
-    const cells: string[] = [];
-    let cur = '';
-    let prevEnd: number | null = null;
+    let size = 0;
+    for (const i of g) size = Math.max(size, i.size);
+    const cells: Cell[] = [];
+    let cur: Cell | null = null;
     for (const it of g) {
-      const gap = prevEnd === null ? 0 : it.x - prevEnd;
-      if (prevEnd !== null && gap > Math.max(8, size * 1.2)) {
-        cells.push(cur.trim());
-        cur = it.str;
-      } else if (prevEnd !== null && gap > size * 0.12 && !cur.endsWith(' ') && !it.str.startsWith(' ')) {
-        cur += ' ' + it.str;
+      const gap = cur ? it.x - cur.x1 : 0;
+      if (!cur || gap > Math.max(8, size * 1.2)) {
+        if (cur) cells.push(cur);
+        cur = { text: it.str, x0: it.x, x1: it.x + it.w };
       } else {
-        cur += it.str;
+        const needsSpace = gap > size * 0.12 && !cur.text.endsWith(' ') && !it.str.startsWith(' ');
+        cur.text += (needsSpace ? ' ' : '') + it.str;
+        cur.x1 = Math.max(cur.x1, it.x + it.w);
       }
-      prevEnd = it.x + it.w;
     }
-    cells.push(cur.trim());
-    const clean = cells.map((c) => c.replace(/\s+/g, ' ')).filter(Boolean);
-    return { y: g[0]!.y, size, cells: clean, text: clean.join(' ') };
+    if (cur) cells.push(cur);
+    const clean = cells.map((c) => ({ ...c, text: c.text.replace(/\s+/g, ' ').trim() })).filter((c) => c.text);
+    return { y: g[0]!.y, size, cells: clean, text: clean.map((c) => c.text).join(' ') };
   });
+}
+
+interface Column {
+  x0: number;
+  x1: number;
+}
+
+/**
+ * Column spans for a table: the union of every cell's horizontal extent,
+ * merged where they overlap. Left-, right- and centre-aligned columns all
+ * produce one span per column, so a cell is later placed by WHERE it is on
+ * the page, not by how many cells came before it on the line. (Placing by
+ * order is what shifted values left when a cell was empty.)
+ */
+function columnSpans(lines: Line[]): Column[] {
+  const spans = lines
+    .flatMap((l) => l.cells.map((c) => ({ x0: c.x0, x1: c.x1 })))
+    .sort((a, b) => a.x0 - b.x0);
+  const cols: Column[] = [];
+  for (const s of spans) {
+    const last = cols[cols.length - 1];
+    if (last && s.x0 <= last.x1 + 2) last.x1 = Math.max(last.x1, s.x1);
+    else cols.push({ ...s });
+  }
+  return cols;
+}
+
+function columnOf(cell: Cell, cols: Column[]): number {
+  let best = 0;
+  let bestScore = -Infinity;
+  cols.forEach((c, i) => {
+    const overlap = Math.min(cell.x1, c.x1) - Math.max(cell.x0, c.x0);
+    const score = overlap > 0 ? overlap : -Math.abs((cell.x0 + cell.x1) / 2 - (c.x0 + c.x1) / 2);
+    if (score > bestScore) {
+      bestScore = score;
+      best = i;
+    }
+  });
+  return best;
+}
+
+function placeCells(line: Line, cols: Column[]): string[] {
+  const row = cols.map(() => '');
+  for (const cell of line.cells) {
+    const i = columnOf(cell, cols);
+    row[i] = row[i] ? `${row[i]} ${cell.text}` : cell.text;
+  }
+  return row;
+}
+
+const wordCount = (s: string) => s.split(/\s+/).filter(Boolean).length;
+
+/**
+ * Two columns where nearly every cell is a phrase of several words is
+ * two-column prose (an article or report layout), not a table.
+ */
+function looksLikeProseColumns(rows: string[][]): boolean {
+  if (rows[0]?.length !== 2 || rows.length < 3) return false;
+  const cells = rows.flat().filter(Boolean);
+  const wordy = cells.filter((c) => wordCount(c) >= 4).length;
+  return wordy / cells.length >= 0.8 && rows.every((r) => wordCount(r[0] ?? '') >= 3);
 }
 
 function linesToBlocks(lines: Line[], page: number, bodySize: number): Block[] {
@@ -139,20 +211,56 @@ function linesToBlocks(lines: Line[], page: number, bodySize: number): Block[] {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
 
-    // Table: a run of lines that each split into 2+ cells.
+    // Table: a run of lines that each split into 2+ cells…
     if (line.cells.length >= 2) {
       let j = i;
       while (j < lines.length && lines[j]!.cells.length >= 2) j++;
-      const run = lines.slice(i, j);
-      const isTable = run.length >= 3 || (run.length === 2 && run.every((l) => l.cells.length >= 3));
+      const core = lines.slice(i, j);
+      const isTable = core.length >= 3 || (core.length === 2 && core.every((l) => l.cells.length >= 3));
       if (isTable) {
+        const cols = columnSpans(core);
+        const gaps = core.slice(1).map((l, k) => core[k]!.y - l.y).sort((a, b) => a - b);
+        const rowGap = gaps[Math.floor(gaps.length / 2)] ?? line.size * 1.5;
+        const rows: string[][] = core.map((l) => placeCells(l, cols));
+        let last = core[core.length - 1]!;
+
+        // …extended by wrapped-cell continuation lines (first column empty, sitting
+        // close under the previous row) and by further multi-cell rows.
+        while (j < lines.length) {
+          const next = lines[j]!;
+          const gap = last.y - next.y;
+          const row = placeCells(next, cols);
+          const fitsColumns = next.cells.every((c) => {
+            const col = cols[columnOf(c, cols)]!;
+            return Math.min(c.x1, col.x1) - Math.max(c.x0, col.x0) > 0;
+          });
+          const isContinuation =
+            fitsColumns && !row[0] && gap <= Math.max(rowGap, next.size * 1.6) && row.filter(Boolean).length <= Math.ceil(cols.length / 2);
+          if (isContinuation) {
+            const prevRow = rows[rows.length - 1]!;
+            row.forEach((t, k) => {
+              if (t) prevRow[k] = prevRow[k] ? `${prevRow[k]} ${t}` : t;
+            });
+          } else if (next.cells.length >= 2 && fitsColumns && gap <= rowGap * 2.5) {
+            rows.push(row);
+          } else break;
+          last = next;
+          j++;
+        }
+
         const lastPara = para[para.length - 1];
         const caption = lastPara && lastPara.length < 120 ? lastPara : undefined;
-        if (caption) para.pop();
-        flushPara();
-        blocks.push({ kind: 'table', page, rows: run.map((l) => l.cells), caption });
+        if (looksLikeProseColumns(rows)) {
+          flushPara();
+          blocks.push({ kind: 'text', page, text: joinLines(rows.map((r) => r[0]!).filter(Boolean)) });
+          blocks.push({ kind: 'text', page, text: joinLines(rows.map((r) => r[1]!).filter(Boolean)) });
+        } else {
+          if (caption) para.pop();
+          flushPara();
+          blocks.push({ kind: 'table', page, rows, caption });
+        }
         i = j - 1;
-        prev = lines[j - 1] ?? null;
+        prev = last;
         continue;
       }
     }
@@ -161,9 +269,9 @@ function linesToBlocks(lines: Line[], page: number, bodySize: number): Block[] {
     const bigGap = prev !== null && prev.y - line.y > Math.max(line.size, prev.size) * 1.8;
     if (isHeading) {
       flushPara();
-      const last = blocks[blocks.length - 1];
+      const lastBlock = blocks[blocks.length - 1];
       // Merge multi-line headings.
-      if (last?.kind === 'heading' && prev && prev.size >= bodySize * 1.18 && !bigGap) last.text += ' ' + line.text;
+      if (lastBlock?.kind === 'heading' && prev && prev.size >= bodySize * 1.18 && !bigGap) lastBlock.text += ' ' + line.text;
       else blocks.push({ kind: 'heading', page, text: line.text });
     } else {
       if (bigGap) flushPara();
@@ -172,6 +280,27 @@ function linesToBlocks(lines: Line[], page: number, bodySize: number): Block[] {
     prev = line;
   }
   flushPara();
+  return blocks;
+}
+
+/**
+ * A table that starts a page right after a table that ended the previous page,
+ * with the same number of columns, is the same table continued. If the new
+ * page does not repeat the header row, copy it over, so rows on page 2 still
+ * travel with "Employee | Department | Salary".
+ */
+export function joinPageSpanningTables(blocks: Block[]): Block[] {
+  for (let i = 1; i < blocks.length; i++) {
+    const cur = blocks[i]!;
+    const before = blocks[i - 1]!;
+    if (cur.kind !== 'table' || before.kind !== 'table') continue;
+    if (cur.page === null || before.page === null || cur.page !== before.page + 1) continue;
+    if (cur.rows[0]?.length !== before.rows[0]?.length) continue;
+    const header = before.rows[0]!;
+    const sameHeader = cur.rows[0]!.every((c, k) => c.toLowerCase() === (header[k] ?? '').toLowerCase());
+    if (!sameHeader) cur.rows = [header, ...cur.rows];
+    cur.caption = before.caption ? `${before.caption} (continued from page ${before.page})` : `Continued from page ${before.page}`;
+  }
   return blocks;
 }
 
@@ -185,7 +314,16 @@ function joinLines(lines: string[]): string {
   return out;
 }
 
-const normalizeForRepeat = (s: string) => s.toLowerCase().replace(/\d+/g, '#').replace(/\s+/g, ' ').trim();
+/**
+ * Key used to spot running headers/footers. Only page-number-like lines
+ * ("Page 3 of 40", "- 12 -", "3/40") may differ by their digits; anything else
+ * must repeat word for word, so "Invoice 1001" vs "Invoice 1002" is content.
+ */
+const normalizeForRepeat = (s: string) => {
+  const t = s.toLowerCase().replace(/\s+/g, ' ').trim();
+  const pageLike = /\bpage\b|^[-–—\s]*\d+[-–—\s]*$|\b\d+\s*(of|\/)\s*\d+\b/.test(t);
+  return pageLike ? t.replace(/\d+/g, '#') : t;
+};
 
 /** Running headers/footers ("Confidential — Page 3 of 40") add noise to every chunk. */
 function findRepeatedHeadersFooters(pages: Line[][]): Set<string> {
