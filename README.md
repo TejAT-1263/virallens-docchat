@@ -185,7 +185,7 @@ Question ─► rewrite follow-up ─► hybrid search over CURRENT versions ─
 1. **Parsing quality on unseen PDFs.** Complex layouts (multi-column pages, merged cells,
    tables spanning pages, rotated text) can still produce wrong rows. A wrong row produces a
    confidently cited wrong answer. Mitigations: extraction warnings, the "Extracted text" view,
-   number verification. The real fix is an evaluation set of real customer documents.
+   the figure check. The real fix is an evaluation set of real customer documents.
 2. **Hallucinations that pass verification.** The model can cite a real passage but misread it
    (e.g. pick the wrong row). The number check only proves the figure exists in the source, not
    that it belongs to the right row.
