@@ -1,0 +1,44 @@
+# Render Blueprint: New > Blueprint > select this repo.
+# After the first deploy, set the two URL variables below to each other's public URLs
+# (e.g. https://docchat-web.onrender.com and https://docchat-api.onrender.com) and redeploy
+# the web service, because NEXT_PUBLIC_API_URL is baked in at build time.
+databases:
+  - name: docchat-db
+    databaseName: docchat
+    plan: basic-256mb
+
+services:
+  - type: web
+    name: docchat-api
+    runtime: docker
+    dockerfilePath: apps/api/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: docchat-db
+          property: connectionString
+      - key: WEB_ORIGIN
+        sync: false # https://<your-web-service>.onrender.com
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: LLM_PROVIDER
+        sync: false
+      - key: EMBEDDING_PROVIDER
+        sync: false
+
+  - type: web
+    name: docchat-web
+    runtime: docker
+    dockerfilePath: apps/web/Dockerfile
+    dockerContext: .
+    envVars:
+      - key: NEXT_PUBLIC_API_URL
+        sync: false # https://<your-api-service>.onrender.com

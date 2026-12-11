@@ -1,0 +1,61 @@
+# One command: `docker compose up --build`  →  http://localhost:3000
+# Put an API key in .env first (see .env.example); without one the app runs in demo mode.
+# Fully local with Ollama: `docker compose --profile ollama up --build` (see README).
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: docchat
+      POSTGRES_PASSWORD: docchat
+      POSTGRES_DB: docchat
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U docchat -d docchat']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgres://docchat:docchat@db:5432/docchat
+      WEB_ORIGIN: http://localhost:3000
+      PORT: '4000'
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - '4000:4000'
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:4000
+    depends_on:
+      - api
+    ports:
+      - '3000:3000'
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama
+    profiles: ['ollama']
+    volumes:
+      - ollama:/root/.ollama
+    ports:
+      - '11434:11434'
+
+volumes:
+  pgdata:
+  ollama:
