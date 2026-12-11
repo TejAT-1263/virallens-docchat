@@ -6,6 +6,7 @@ process.env.LLM_PROVIDER = 'mock';
 process.env.EMBEDDING_PROVIDER = 'mock';
 process.env.NODE_ENV = 'test';
 process.env.BCRYPT_COST = '4';
+process.env.PROVIDER_TIMEOUT_MS = '1500';
 process.env.DATABASE_URL = process.env.TEST_DATABASE_URL ?? 'postgres://postgres@localhost:5432/docchat_test';
 
 export async function setup() {
@@ -68,6 +69,10 @@ export async function makePdf(opts: { refundDays: string; goldPrice: string; ext
       page.drawText(`Appendix section ${p}: office opening hours are 9am to 5pm on weekdays.`, { x: 50, y: 660, size: 11, font });
     }
   }
+  // Fixed dates: pdf-lib stamps "now" into the file, which made identical fixtures
+  // hash differently when generation crossed a second boundary (flaky duplicate tests).
+  pdf.setCreationDate(new Date(0));
+  pdf.setModificationDate(new Date(0));
   return Buffer.from(await pdf.save());
 }
 

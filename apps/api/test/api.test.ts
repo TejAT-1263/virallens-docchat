@@ -142,7 +142,7 @@ describe('privacy: one user can never reach another user’s data', () => {
       .send({ content: 'What is the Gold plan price?', documentIds: [docId] });
     const done = parseSse(res.text).find((e) => e.event === 'done')!.data;
     assert.equal(done.status, 'not_found');
-    assert.doesNotMatch(JSON.stringify(done), /777/);
+    assert.doesNotMatch(JSON.stringify(done), /\$777/); // the secret price, not digits inside random UUIDs
 
     // Alice's conversation is invisible to Bob.
     const aliceConv = (await ask(alice, 'What is the Gold plan price?')).convId;
@@ -257,7 +257,7 @@ describe('deletion: gone means gone', () => {
     const conv = (await request(app).get(`/api/conversations/${convId}`).set('authorization', `Bearer ${token}`)).body;
     const answer = conv.messages.find((m: any) => m.role === 'assistant');
     assert.equal(answer.status, 'redacted');
-    assert.doesNotMatch(JSON.stringify(conv), /555/);
+    assert.doesNotMatch(JSON.stringify(conv), /\$555/);
 
     const after = await ask(token, 'What is the monthly price of the Gold plan?', convId);
     assert.equal(after.message.status, 'not_found');

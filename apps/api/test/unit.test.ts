@@ -4,7 +4,7 @@ import './helpers.js';
 import { chunkBlocks } from '../src/ingest/chunk.js';
 import { parseCsv, detectKind } from '../src/ingest/parse.js';
 import { scanForInjection } from '../src/ingest/review.js';
-import { buildPrompt, verify } from '../src/rag/answer.js';
+import { buildPrompt, fitToBudget, normalizeCitations, verify } from '../src/rag/answer.js';
 import type { RetrievedChunk } from '../src/rag/retrieve.js';
 import { keywordTerms } from '../src/rag/retrieve.js';
 
@@ -42,6 +42,35 @@ describe('answer verification', () => {
     assert.equal(r.content, 'It is blue .'.replace(' .', ' .'));
     assert.equal(r.status, 'unverified');
     assert.equal(r.citations.length, 0);
+  });
+
+  it('checks numbers in sentences without their own citation', () => {
+    const r = verify('The Gold plan costs $249. It includes 25 seats [1].', [src('Gold costs $199 and includes 25 seats.')], 'gold?', []);
+    assert.equal(r.status, 'unverified');
+    assert.match(r.warnings.join(' '), /249/);
+  });
+
+  it('checks single digits and numbers the user typed in the question', () => {
+    assert.equal(verify('Support replies within 7 days [1].', [src('Support replies within 5 days.')], 'how fast?', []).status, 'unverified');
+    assert.equal(verify('Yes, it costs $249 [1].', [src('It costs $199.')], 'Does it cost $249?', []).status, 'unverified');
+  });
+
+  it('matches whole numbers only ($19 is not in "$199")', () => {
+    assert.equal(verify('It costs $19 [1].', [src('It costs $199.')], 'price?', []).status, 'unverified');
+    assert.equal(verify('Revenue was 1250000 [1].', [src('Revenue 1,250,000')], 'revenue?', []).status, 'ok');
+  });
+
+  it('understands the citation styles models actually write', () => {
+    assert.equal(normalizeCitations('A [1, 2]. B [3-4]. C (Source 5). D 【6】.'), 'A [1][2]. B [3][4]. C [5]. D [6].');
+    const r = verify('Gold is $199 and the penalty is 2% [1, 2].', [src('Gold costs $199.'), src('Penalty is 2% per day.')], 'x', []);
+    assert.equal(r.status, 'ok');
+    assert.equal(r.citations.length, 2);
+  });
+
+  it('keeps the best sources within the prompt budget', () => {
+    const chunks = [src('a'.repeat(900)), src('b'.repeat(900)), src('c'.repeat(900))];
+    assert.equal(fitToBudget(chunks, 2000).length, 2);
+    assert.equal(fitToBudget([src('x'.repeat(5000))], 2000).length, 1, 'always keeps the top source');
   });
 
   it('does not let document text break out of its <source> block', () => {

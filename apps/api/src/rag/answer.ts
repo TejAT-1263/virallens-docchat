@@ -89,14 +89,14 @@ export async function answerQuestion(userId: string, opts: AnswerOptions): Promi
 
   // 4. Grounded generation.
   opts.onStatus?.('Writing answer…');
-  const sources = r.chunks;
+  const sources = fitToBudget(r.chunks, config.MAX_CONTEXT_CHARS);
   const prompt = buildPrompt(opts.question, searchQuery, sources);
   let raw = '';
   let buffered = '';
   let decided = false;
   for await (const token of llm.stream({
     system: ANSWER_SYSTEM,
-    messages: [...opts.history.slice(-4), { role: 'user', content: prompt }],
+    messages: [...opts.history.slice(-4).map((m) => ({ ...m, content: m.content.slice(0, 2000) })), { role: 'user', content: prompt }],
     maxTokens: 1500,
     signal: opts.signal,
   })) {
@@ -112,12 +112,28 @@ export async function answerQuestion(userId: string, opts: AnswerOptions): Promi
     if (!raw.trimStart().startsWith(NOT_FOUND_MARKER)) opts.onToken?.(token);
   }
 
-  const text = raw.trim();
-  if (text.startsWith(NOT_FOUND_MARKER) || !text) {
-    const why = text.slice(NOT_FOUND_MARKER.length).trim();
+  let text = normalizeCitations(raw.trim());
+  // Models sometimes refuse with a preamble ("I'm sorry, NOT_FOUND: ...").
+  // A refusal with no citations is a refusal wherever the marker appears.
+  const markerAt = text.indexOf(NOT_FOUND_MARKER);
+  if (!text || (markerAt >= 0 && !/\[\d{1,2}\](?!\()/.test(text))) {
+    const why = markerAt >= 0 ? text.slice(markerAt + NOT_FOUND_MARKER.length).trim() : '';
     return notFound(why ? `I couldn't find this in your documents. ${why}` : "I couldn't find this in your documents.", warnings);
   }
+  if (markerAt >= 0) text = text.replace(NOT_FOUND_MARKER, '').trim(); // partial answer: keep the cited part
   return verify(text, sources, opts.question, warnings);
+}
+
+/** Keep the best-ranked sources that fit the prompt budget (always at least one). */
+export function fitToBudget(chunks: RetrievedChunk[], maxChars: number): RetrievedChunk[] {
+  const out: RetrievedChunk[] = [];
+  let used = 0;
+  for (const c of chunks) {
+    if (out.length > 0 && used + c.content.length > maxChars) break;
+    out.push(c);
+    used += c.content.length;
+  }
+  return out;
 }
 
 function notFound(content: string, warnings: string[]): AnswerResult {
@@ -140,16 +156,46 @@ export function buildPrompt(question: string, searchQuery: string, sources: Retr
 const CITE_RE = /\[(\d{1,2})\](?!\()/g;
 
 /**
+ * Rewrites the citation styles models actually produce into the one the app
+ * understands: "[1, 2]", "[1,2]", "[1 and 2]" -> "[1][2]"; "[1-3]" -> "[1][2][3]";
+ * "(Source 1)", "[Source 1]", "【1】" -> "[1]".
+ */
+export function normalizeCitations(text: string): string {
+  return text
+    .replace(/[([【]\s*(?:source|src|ref)\s*#?\s*(\d{1,2})\s*[)\]】]/gi, '[$1]')
+    .replace(/【(\d{1,2})】/g, '[$1]')
+    .replace(/\[\s*(\d{1,2}(?:\s*(?:,|and|&|-|–)\s*\d{1,2})+)\s*\](?!\()/g, (_m, inner: string) => {
+      const ids: number[] = [];
+      for (const part of inner.split(/\s*(?:,|and|&)\s*/)) {
+        const range = part.match(/^(\d{1,2})\s*[-–]\s*(\d{1,2})$/);
+        if (range) {
+          const [a, b] = [Number(range[1]), Number(range[2])];
+          for (let n = a; n <= b && n - a < 20; n++) ids.push(n);
+        } else ids.push(Number(part));
+      }
+      return ids.map((n) => `[${n}]`).join('');
+    });
+}
+
+/**
  * Post-generation checks. The model is told to cite and to copy figures
  * exactly; here we check that it did, instead of trusting it:
  *  - citations must point at sources that exist (invalid ones are removed),
  *  - an answer with no valid citation is marked unverified,
- *  - every number in a cited sentence must literally appear in the cited source(s).
+ *  - every number in the answer (including single digits and numbers the user
+ *    typed in the question) must appear as a whole number in the source(s)
+ *    cited by its sentence, or by its line/paragraph if the sentence has no
+ *    citation of its own.
+ *
+ * Limits (by design, documented in the README): it checks figures, not
+ * meaning. A correct number attributed to the wrong row, an invented fact
+ * without a number, or a flipped negation still passes. The clickable source
+ * passage is the real safeguard.
  */
-export function verify(text: string, sources: RetrievedChunk[], question: string, warnings: string[]): AnswerResult {
+export function verify(text: string, sources: RetrievedChunk[], _question: string, warnings: string[]): AnswerResult {
   const used = new Set<number>();
   let invalid = 0;
-  const content = text.replace(CITE_RE, (m, d: string) => {
+  const content = normalizeCitations(text).replace(CITE_RE, (m, d: string) => {
     const n = Number(d);
     if (n >= 1 && n <= sources.length) {
       used.add(n);
@@ -166,18 +212,20 @@ export function verify(text: string, sources: RetrievedChunk[], question: string
     warnings.push('This answer does not cite any passage from your documents. Treat it with caution.');
   }
 
-  const norm = (s: string) => s.replace(/(\d),(?=\d{3}\b)/g, '$1');
-  const questionNums = new Set(numbersIn(norm(question)));
   const unmatched = new Set<string>();
-  const sentences = content.split(/(?<=[.!?])\s+|\n+/);
-  for (const sentence of sentences) {
-    const cites = [...sentence.matchAll(CITE_RE)].map((m) => Number(m[1]));
-    if (!cites.length) continue;
-    const pool = norm(cites.map((n) => sources[n - 1]?.content ?? '').join('\n'));
-    const body = norm(sentence.replace(CITE_RE, '').replace(/^\s*(\d+[.)]|[-*•])\s+/, ''));
-    for (const num of numbersIn(body)) {
-      if (questionNums.has(num) || pool.includes(num)) continue;
-      unmatched.add(num);
+  const citesIn = (s: string) => [...s.matchAll(CITE_RE)].map((m) => Number(m[1])).filter((n) => used.has(n));
+  if (used.size > 0) {
+    for (const line of content.split(/\n+/)) {
+      const lineCites = citesIn(line);
+      for (const sentence of line.split(/(?<=[.!?])\s+/)) {
+        let cites = citesIn(sentence);
+        if (!cites.length) cites = lineCites.length ? lineCites : [...used];
+        const pool = normNumbers(cites.map((n) => sources[n - 1]?.content ?? '').join('\n'));
+        const body = normNumbers(sentence.replace(CITE_RE, '').replace(/^\s*(\d+[.)]|[-*•])\s+/, ''));
+        for (const num of numbersIn(body)) {
+          if (!containsNumber(pool, num)) unmatched.add(num);
+        }
+      }
     }
   }
   if (unmatched.size) {
@@ -215,9 +263,16 @@ export function verify(text: string, sources: RetrievedChunk[], question: string
   };
 }
 
-/** Numbers worth checking: anything with 2+ digits, decimals, or percentages. */
+/** "1,250,000" -> "1250000" so formatting differences in thousands separators don't matter. */
+const normNumbers = (s: string) => s.replace(/(\d),(?=\d)/g, '$1');
+
+/** Every number in the text, including single digits and decimals; a trailing % is ignored. */
 function numbersIn(s: string): string[] {
-  return (s.match(/\d+(?:\.\d+)?%?/g) ?? [])
-    .map((n) => n.replace(/%$/, ''))
-    .filter((n) => n.length >= 2 || n.includes('.'));
+  return (s.match(/\d+(?:\.\d+)?/g) ?? []).map((n) => n.replace(/\.0+$/, ''));
+}
+
+/** Whole-number match: "19" must not match inside "199", "5" not inside "15" or "2.5". */
+function containsNumber(pool: string, num: string): boolean {
+  const escaped = num.replace('.', '\\.');
+  return new RegExp(`(?<![\\d.])${escaped}(?:\\.0+)?(?![\\d]|\\.\\d)`).test(pool);
 }

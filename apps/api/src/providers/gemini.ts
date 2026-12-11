@@ -1,4 +1,4 @@
-import { collect, postJson, sseData } from './http.js';
+import { collect, postJson, readJson, sseData } from './http.js';
 import type { ChatRequest, EmbedKind, EmbeddingProvider, LlmProvider } from './types.js';
 
 const BASE = 'https://generativelanguage.googleapis.com/v1beta';
@@ -59,7 +59,7 @@ export class GeminiEmbeddings implements EmbeddingProvider {
       },
       { 'x-goog-api-key': this.apiKey },
     );
-    const json = (await res.json()) as { embeddings: Array<{ values: number[] }> };
+    const json = await readJson<{ embeddings: Array<{ values: number[] }> }>(res);
     return json.embeddings.map((e) => e.values);
   }
 }

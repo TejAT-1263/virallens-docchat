@@ -1,4 +1,4 @@
-import { collect, postJson, sseData } from './http.js';
+import { collect, postJson, readJson, sseData } from './http.js';
 import type { ChatRequest, EmbedKind, EmbeddingProvider, LlmProvider } from './types.js';
 
 export class OpenAiLlm implements LlmProvider {
@@ -52,7 +52,7 @@ export class OpenAiEmbeddings implements EmbeddingProvider {
       { model: this.model, input: texts, dimensions: this.dimensions },
       { authorization: `Bearer ${this.apiKey}` },
     );
-    const json = (await res.json()) as { data: Array<{ index: number; embedding: number[] }> };
+    const json = await readJson<{ data: Array<{ index: number; embedding: number[] }> }>(res);
     return json.data.sort((a, b) => a.index - b.index).map((d) => d.embedding);
   }
 }

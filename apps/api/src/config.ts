@@ -30,6 +30,18 @@ const env = z
     OLLAMA_URL: z.string().default('http://localhost:11434'),
     OLLAMA_CHAT_MODEL: z.string().default('llama3.1:8b'),
     OLLAMA_EMBEDDING_MODEL: z.string().default('nomic-embed-text'),
+    // Context window requested from Ollama; must fit MAX_CONTEXT_CHARS of sources + rules + answer.
+    OLLAMA_NUM_CTX: z.coerce.number().default(8192),
+
+    // Optional second LLM used when the primary fails before streaming anything.
+    LLM_FALLBACK_PROVIDER: z.enum(LLM_PROVIDERS).optional(),
+    // Max wait for a provider's response headers, and max silence mid-stream.
+    PROVIDER_TIMEOUT_MS: z.coerce.number().default(90_000),
+    // Total characters of source passages put in one prompt (~4 characters per token).
+    MAX_CONTEXT_CHARS: z.coerce.number().default(14_000),
+    // Per-user limits (per hour) on uploads and questions.
+    UPLOADS_PER_HOUR: z.coerce.number().default(60),
+    QUESTIONS_PER_HOUR: z.coerce.number().default(200),
 
     EMBEDDING_DIMENSIONS: z.coerce.number().default(768),
     // Below this cosine similarity, AND with no keyword hit, we refuse without calling the LLM.
@@ -81,13 +93,15 @@ export const config = {
 
 export function assertProviderKeys(): void {
   const need: Array<[boolean, string]> = [
-    [llmProvider === 'openai' || embeddingProvider === 'openai', 'OPENAI_API_KEY'],
-    [llmProvider === 'anthropic', 'ANTHROPIC_API_KEY'],
-    [llmProvider === 'gemini' || embeddingProvider === 'gemini', 'GEMINI_API_KEY'],
+    [llmProvider === 'openai' || embeddingProvider === 'openai' || env.LLM_FALLBACK_PROVIDER === 'openai', 'OPENAI_API_KEY'],
+    [llmProvider === 'anthropic' || env.LLM_FALLBACK_PROVIDER === 'anthropic', 'ANTHROPIC_API_KEY'],
+    [llmProvider === 'gemini' || embeddingProvider === 'gemini' || env.LLM_FALLBACK_PROVIDER === 'gemini', 'GEMINI_API_KEY'],
   ];
   for (const [required, key] of need) {
     if (required && !process.env[key]) {
-      throw new Error(`${key} is required for the selected provider (LLM=${llmProvider}, embeddings=${embeddingProvider}).`);
+      throw new Error(
+        `${key} is required for the selected providers (LLM=${llmProvider}, fallback=${env.LLM_FALLBACK_PROVIDER ?? 'none'}, embeddings=${embeddingProvider}).`,
+      );
     }
   }
 }

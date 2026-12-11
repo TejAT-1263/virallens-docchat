@@ -61,7 +61,17 @@ export function SourceText({ citation }: { citation: Citation }) {
     return (
       <div className="source-table overflow-x-auto">
         <p className="mb-1 text-xs font-medium text-slate-500">{first}</p>
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{rest.join('\n')}</ReactMarkdown>
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm]}
+          // Document text is untrusted: an image would make the browser contact a server the
+          // document's author chose (a tracking pixel), and a link could lead anywhere. Show both as text.
+          components={{
+            img: ({ alt, src }) => <span>{`[image: ${alt || (typeof src === 'string' ? src : '')}]`}</span>,
+            a: ({ children }) => <span>{children}</span>,
+          }}
+        >
+          {rest.join('\n')}
+        </ReactMarkdown>
       </div>
     );
   }

@@ -1,4 +1,4 @@
-import { collect, lines, postJson } from './http.js';
+import { collect, lines, postJson, readJson } from './http.js';
 import type { ChatRequest, EmbedKind, EmbeddingProvider, LlmProvider } from './types.js';
 
 export class OllamaLlm implements LlmProvider {
@@ -6,6 +6,7 @@ export class OllamaLlm implements LlmProvider {
   constructor(
     private baseUrl: string,
     readonly model: string,
+    private numCtx: number,
   ) {}
 
   async *stream(req: ChatRequest): AsyncIterable<string> {
@@ -14,7 +15,9 @@ export class OllamaLlm implements LlmProvider {
       {
         model: this.model,
         stream: true,
-        options: { temperature: req.temperature ?? 0, num_predict: req.maxTokens ?? 1200 },
+        // Ollama's default context window (4,096 tokens here) silently drops the START of longer
+        // prompts: the rules and the best-ranked source. Set it explicitly.
+        options: { temperature: req.temperature ?? 0, num_predict: req.maxTokens ?? 1200, num_ctx: this.numCtx },
         messages: [{ role: 'system', content: req.system }, ...req.messages],
       },
       {},
@@ -47,7 +50,7 @@ export class OllamaEmbeddings implements EmbeddingProvider {
     // nomic-embed-text expects task prefixes; harmless for other models.
     const prefix = this.model.includes('nomic') ? (kind === 'query' ? 'search_query: ' : 'search_document: ') : '';
     const res = await postJson(`${this.baseUrl}/api/embed`, { model: this.model, input: texts.map((t) => prefix + t) }, {});
-    const json = (await res.json()) as { embeddings: number[][] };
+    const json = await readJson<{ embeddings: number[][] }>(res);
     return json.embeddings;
   }
 }
