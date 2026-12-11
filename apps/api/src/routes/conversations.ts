@@ -2,6 +2,7 @@ import { Router, type Response } from 'express';
 import { z } from 'zod';
 import { withUser } from '../db/pool.js';
 import { requireAuth } from '../lib/auth.js';
+import { questionLimiter } from '../lib/limits.js';
 import { HttpError } from '../lib/errors.js';
 import { answerQuestion, type AnswerResult } from '../rag/answer.js';
 import { REDACTED_TEXT } from './documents.js';
@@ -64,7 +65,7 @@ const askBody = z.object({
 });
 
 /** Ask a question. Streams Server-Sent Events: status, token, done | error. */
-conversationsRouter.post('/:id/messages', async (req, res) => {
+conversationsRouter.post('/:id/messages', questionLimiter, async (req, res) => {
   const id = uuid.parse(req.params.id);
   const { content, documentIds } = askBody.parse(req.body);
   const userId = req.userId!;

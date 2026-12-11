@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { config } from '../config.js';
 import { withUser } from '../db/pool.js';
 import { requireAuth } from '../lib/auth.js';
+import { uploadLimiter } from '../lib/limits.js';
 import { HttpError } from '../lib/errors.js';
 import { detectKind, MIME } from '../ingest/parse.js';
 import { IngestError } from '../ingest/types.js';
@@ -61,7 +62,7 @@ const uploadBody = z.object({
   asNewDocument: z.enum(['true', 'false']).optional(),
 });
 
-documentsRouter.post('/', upload.single('file'), async (req, res) => {
+documentsRouter.post('/', uploadLimiter, upload.single('file'), async (req, res) => {
   const file = req.file;
   if (!file) throw new HttpError(400, 'Choose a file to upload.');
   const body = uploadBody.parse(req.body ?? {});
@@ -78,6 +79,10 @@ documentsRouter.post('/', upload.single('file'), async (req, res) => {
   const title = filename.replace(/\.[^.]+$/, '').slice(0, 200) || filename;
 
   const result = await withUser(req.userId!, async (db) => {
+    // Serialise this user's uploads: two identical files sent at the same instant
+    // would otherwise both pass the duplicate check before either is saved.
+    // Transaction-scoped, so it is released at COMMIT/ROLLBACK; other users are unaffected.
+    await db.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [req.userId]);
     let documentId = body.documentId;
     if (documentId) {
       const { rows } = await db.query<{ id: string; sha256: string | null }>(
@@ -86,9 +91,16 @@ documentsRouter.post('/', upload.single('file'), async (req, res) => {
       );
       if (!rows[0]) throw new HttpError(404, 'Document not found.');
       if (rows[0].sha256 === sha256) throw new HttpError(409, 'This file is identical to the current version.', { code: 'identical' });
+      const pending = await db.query(
+        `SELECT 1 FROM document_versions WHERE document_id = $1 AND sha256 = $2 AND status IN ('queued','processing')`,
+        [documentId, sha256],
+      );
+      if (pending.rowCount) throw new HttpError(409, 'This file is already being processed as a new version.', { code: 'identical' });
     } else {
       const dup = await db.query<{ id: string; title: string }>(
-        `SELECT d.id, d.title FROM documents d JOIN document_versions v ON v.id = d.current_version_id WHERE v.sha256 = $1 LIMIT 1`,
+        // Same bytes as a live version, or as an upload still queued/processing.
+        `SELECT d.id, d.title FROM document_versions v JOIN documents d ON d.id = v.document_id
+          WHERE v.sha256 = $1 AND (v.id = d.current_version_id OR v.status IN ('queued','processing')) LIMIT 1`,
         [sha256],
       );
       if (dup.rows[0]) {
