@@ -12,9 +12,12 @@
     "build": "npm run build -w apps/api && npm run build -w apps/web",
     "test": "npm test -w apps/api",
     "typecheck": "npm run typecheck -w apps/api && npm run typecheck -w apps/web",
-    "start": "docker compose up --build"
+    "start": "docker compose up --build",
+    "e2e": "playwright test",
+    "e2e:build": "NEXT_PUBLIC_API_URL=http://localhost:4100 npm run build -w apps/web"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "concurrently": "^9.2.1"
   },
   "engines": {
