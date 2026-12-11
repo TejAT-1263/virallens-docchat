@@ -349,7 +349,19 @@ const ABSENCE_RE =
 export function repetitionCutPoint(text: string): number {
   const tail = text.slice(-1500);
   const base = text.length - tail.length;
-  const toks = [...tail.matchAll(/\S+/g)].map((m) => ({ w: m[0], at: m.index! }));
+  const all = [...tail.matchAll(/\S+/g)].map((m) => ({ w: m[0], at: m.index! }));
+  const found = loopIn(all);
+  if (found >= 0) return base + found;
+  // Models stream sub-word pieces, so the text often ends mid-word ("ORD-1006, ORD-100").
+  // If nothing was found, try again without the possibly unfinished last word.
+  if (!/\s$/.test(tail) && all.length > 1) {
+    const again = loopIn(all.slice(0, -1));
+    if (again >= 0) return base + again;
+  }
+  return -1;
+}
+
+function loopIn(toks: Array<{ w: string; at: number }>): number {
   for (let k = 1; k <= 20 && k * 3 <= toks.length; k++) {
     const unit = toks.slice(-k).map((t) => t.w);
     let copies = 1;
@@ -360,8 +372,7 @@ export function repetitionCutPoint(text: string): number {
     }
     const unitLen = unit.join(' ').length + 1;
     if ((unitLen >= 20 && copies >= 3) || (copies >= 6 && copies * unitLen >= 60)) {
-      const firstCopyEnd = toks.length - (copies - 1) * k;
-      return base + toks[firstCopyEnd]!.at;
+      return toks[toks.length - (copies - 1) * k]!.at;
     }
   }
   return -1;

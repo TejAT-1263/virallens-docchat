@@ -95,6 +95,9 @@ describe('answer verification', () => {
     assert.equal(repetitionCutPoint('It is 12 days. It is 12 days.'), -1, 'a sentence said twice is not a loop');
     assert.equal(repetitionCutPoint('| Annual | Yes |\n| Sick | Yes |\n| Maternity | Yes |\n| Paternity | Yes |'), -1);
     assert.equal(repetitionCutPoint('Yes, yes, yes, yes.'), -1);
+    // Real streams stop mid-word; the loop must still be found (seen live with llama3.2:3b).
+    const midWord = 'Pune is at Baner Road [1]. Orders: ORD-1006, ORD-1006, ORD-1006, ORD-1006, ORD-1006, ORD-1006, ORD-1006, ORD-100';
+    assert.equal(midWord.slice(0, repetitionCutPoint(midWord)), 'Pune is at Baner Road [1]. Orders: ORD-1006, ');
   });
 
   it('keeps the best sources within the prompt budget', () => {

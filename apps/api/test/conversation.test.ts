@@ -40,7 +40,8 @@ class PollutingLlm extends MockLlm {
       yield 'The Pune office is at Baner Road [1]. Pune also appears in orders ';
       for (;;) {
         if (req.signal?.aborted) throw new Error('aborted');
-        yield 'ORD-1006, ';
+        // Sub-word pieces, like a real model streams them.
+        for (const piece of ['ORD', '-10', '06', ', ']) yield piece;
         await new Promise((r) => setImmediate(r));
       }
     }
