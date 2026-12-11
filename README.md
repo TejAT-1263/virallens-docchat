@@ -113,10 +113,12 @@ Question ─► rewrite follow-up ─► hybrid search over CURRENT versions ─
 4. **Grounded prompt** (`prompts.ts`): sources inside `<source id document version pages>` tags,
    marked as untrusted data; the model must cite every claim, copy figures exactly, say
    `NOT_FOUND:` when the answer is missing, and point out conflicts.
-5. **Verification after generation** (`verify()` in `answer.ts`): invalid citation numbers are
-   stripped; an answer with no citations is marked *unverified*; **every number in a cited
-   sentence must literally appear in the cited source**, or the answer is flagged with the
-   unmatched figures. The UI shows these warnings above the answer.
+5. **Checks after generation** (`verify()` in `answer.ts`): invalid citation numbers are
+   stripped; an answer with no citations is marked *unverified*; multi-digit numbers in a cited
+   sentence must literally appear in the cited source, or the answer is flagged with the
+   unmatched figures. This is a tripwire for mis-copied figures, **not proof that an answer is
+   right** (see [Known issues](#known-issues-found-by-stress-testing)). The real safeguard is
+   that every claim links to its exact source passage.
 6. The answer is stored with its citations (document, version, pages, passage) and linked to the
    documents it used, so deleting a document can redact it.
 
@@ -126,10 +128,10 @@ Question ─► rewrite follow-up ─► hybrid search over CURRENT versions ─
 
 | What users said | What the product does |
 | --- | --- |
-| "A wrong answer is worse than no answer, and I need to see where each answer came from." | Answers only from retrieved passages, a citation on every claim, clickable sources showing the exact passage (tables rendered as tables), page and version. Refusal gate before the LLM, `NOT_FOUND` contract in the prompt, citation and **number verification** after it. Unverified answers are visibly flagged. |
+| "A wrong answer is worse than no answer, and I need to see where each answer came from." | Answers only from retrieved passages, a citation on every claim, clickable sources showing the exact passage (tables rendered as tables), page and version. Refusal gate before the LLM, `NOT_FOUND` contract in the prompt, a check for mis-copied figures after it. Flagged answers are visibly marked. |
 | "My documents are private. Nobody else should ever see them, or anything taken from them." | Isolation is enforced by **Postgres row-level security**, not only by `WHERE` clauses: every user-content query runs as a restricted role with `app.user_id` set for that transaction. A forgotten filter returns nothing instead of someone else's data. Tests cover cross-user reads, writes, chunk access, retrieval and chats. Raw files aren't kept after indexing. |
 | "I often upload a newer version. I can't have answers coming from the old one." | Documents have versions. Same-named uploads ask "new version or separate document?" instead of guessing. Retrieval only sees `current_version_id`, the swap is atomic, old chunks are deleted, old answers get an "based on an older version" badge. Identical re-uploads are rejected. |
-| "My files are long PDFs full of tables, not neat text." | Layout-aware PDF parsing that rebuilds table rows, row-wise table chunking with repeated headers, keyword search for exact figures, and number verification. Up to 500 pages / 25 MB (configurable). An **"Extracted text"** view shows exactly what the system can see, so bad extraction is visible. |
+| "My files are long PDFs full of tables, not neat text." | Layout-aware PDF parsing that rebuilds table rows, row-wise table chunking with repeated headers, keyword search for exact figures, and a figure check on answers. Up to 500 pages / 25 MB (configurable). An **"Extracted text"** view shows exactly what the system can see, so bad extraction is visible. |
 | "Half my documents were written by other people. I don't always know what's in them." | Each document gets a summary at upload, and text that tries to instruct an AI is flagged with the page and treated as data only (prompt-hardening + closing-tag neutralisation). |
 | "When I delete something, I expect it to be gone." | Hard delete in one transaction: document, all versions, chunks, embeddings and pending uploads (FK cascades). Chat answers built from it are **redacted**, including answers still being generated when the delete happens. Account deletion removes everything. No soft deletes. |
 
@@ -141,10 +143,11 @@ Question ─► rewrite follow-up ─► hybrid search over CURRENT versions ─
   away from a leak. RLS costs a `SET LOCAL ROLE` per request and makes migrations slightly more
   involved; in exchange isolation is a database property that tests can prove.
   **This is the decision I'd defend hardest.**
-- **Refuse, and check the answer, instead of trusting the model.** A deterministic number check is
-  cheap and catches the most damaging failure for table-heavy documents (a mis-copied figure).
-  Trade-off: it can flag a correct answer that reformats a number (e.g. "1.5M" vs "1,500,000").
-  I'd rather show a "verify this" warning than hide a wrong figure.
+- **Refuse, and check the answer, instead of trusting the model.** A deterministic figure check is
+  cheap and catches one damaging failure (a mis-copied multi-digit number). Stress testing showed
+  its limits: it can't judge meaning, so it complements the visible sources rather than replacing
+  them. Trade-off: it flags some correct answers (arithmetic, "1.5M" vs "1,500,000"). I'd rather
+  show a "verify this" warning than hide a wrong figure.
 - **Postgres for everything** (users, queue, vectors, full-text). One system to secure, back up
   and delete from, transactional version swaps and deletes. Trade-off: exact (non-ANN) vector
   search per user, which is fine for thousands of chunks per user but not millions (see risks).
@@ -198,6 +201,31 @@ Question ─► rewrite follow-up ─► hybrid search over CURRENT versions ─
 6. **Prompt injection** is reduced, not solved: a sufficiently clever document can still bias
    an answer, which is why sources are always shown.
 
+## Known issues found by stress testing
+
+I ran about 50 adversarial tests (hostile PDF layouts, broken files, races, cross-user attacks,
+deliberately wrong answers fed to the checker, hanging providers and the real local model).
+Privacy held in every case. These are the failures found, most dangerous first. None is fixed
+yet; each one gets a regression test when it is.
+
+| # | Issue | Effect |
+| --- | --- | --- |
+| 1 | Empty table cells shift later values left a column | `Silver \| $49 \| (blank) \| 10%` is read as "seats = 10%": a **cited, confident, wrong answer** the checker can't catch |
+| 2 | Ollama's default context is 4,096 tokens; longer prompts are cut from the start | Rules and the top source silently disappear (measured: answers correct at ~4.5k estimated tokens, lost at ~6.8k) |
+| 3 | The figure check misses wrong numbers in uncited sentences, single digits ("7 days" vs 5), numbers echoed from the question, numbers from the wrong cited source, invented facts and negations | Some wrong answers are shown as "ok" |
+| 4 | Two-column prose is detected as a table | Sentences are chopped across fake rows |
+| 5 | A table continuing on the next page loses its header | The first row on the new page becomes a fake header |
+| 6 | Wrapped (multi-line) table cells break out of their row | The overflow text is glued onto the next row |
+| 7 | Header/footer removal deletes any line repeated with different numbers, anywhere on the page | Lines like "Total: 1,234" can vanish; a 1,000-page PDF was rejected as "scanned" |
+| 8 | No timeout on provider calls | One hung request freezes all uploads (single worker) and leaves the chat spinner running |
+| 9 | Very large CSVs (200,000 rows) crash chunking | "Maximum call stack size exceeded" |
+| 10 | Markdown images in a document render in the Source view | Viewing a source can make the browser contact a third-party server |
+
+Smaller: simultaneous duplicate uploads both succeed; `[1, 2]` / `(Source 1)` citations aren't
+recognised; a refusal not starting with `NOT_FOUND:` shows as an odd unverified answer; correct
+arithmetic is flagged; Hindi words are ignored by keyword search; a 500-page PDF peaks around
+660 MB of memory; Latin-1 text files are rejected.
+
 ## Tests
 
 `npm test` runs 22 tests against a real Postgres with offline providers, covering:
@@ -208,29 +236,49 @@ Question ─► rewrite follow-up ─► hybrid search over CURRENT versions ─
   answers, old chunks are gone, and a failed new version doesn't break the old one
 - deletion: no rows left in any table, answers redacted, account deletion
 - refusal when the answer isn't in the documents, PDF table extraction, file-type spoofing,
-  prompt-injection detection, citation and number verification, CSV parsing, chunking
+  prompt-injection detection, the answer checker, CSV parsing, chunking
+
+To check the tests aren't vacuous: comment out `SET LOCAL ROLE docchat_app` in
+`apps/api/src/db/pool.ts` and run `npm test`. 7 tests fail (isolation, versioning, deletion).
 
 ---
 
 ## AI setup
 
-- **Tools:** Claude (Claude Code-style agent) for scaffolding, implementation and tests; I
-  reviewed and directed the design decisions above.
-- **`CLAUDE.md`** (repo root) lists the five product promises the assistant must not break
-  (privacy via `withUser`, newest-version-only retrieval, refusal over guessing, untrusted documents,
-  hard deletes), plus commands and conventions. It turned the user quotes into rules
-  the AI checks its changes against.
-- **Main prompts** are in `apps/api/src/rag/prompts.ts` (answering, follow-up rewriting,
-  document review).
+- **Tools:** Claude as a coding agent for implementation, tests and adversarial testing. I set
+  the design, wrote the rules it works under, and decided what to accept.
+- **[`CLAUDE.md`](CLAUDE.md)** turns the six user quotes into five product promises the agent
+  must not break (privacy only through `withUser`/row-level security, newest version only,
+  refuse rather than guess, documents are untrusted data, hard deletes), plus commands and
+  conventions. Every change is checked against it, and each promise has a test.
+- **My main prompts are in [`docs/AI_PROMPTS.md`](docs/AI_PROMPTS.md):** the build prompt
+  (requirements as invariants with tests), a proof prompt (break the privacy guard and show the
+  tests fail), the adversarial stress-test prompt, and an honesty pass on the docs.
+- **The product's own LLM prompts** are in `apps/api/src/rag/prompts.ts`.
 
-**One place the AI was wrong, and how I caught it:** for the keyword half of hybrid search, the
-AI reused a tokenizer from the mock provider that crudely stems words ("pricing" → "pric")
-and passed those stems to Postgres `to_tsquery`, which applies its *own* English stemmer. The
-double-stemmed terms silently fail to match ("pric" ≠ "price"). Nothing errors; keyword search just
-quietly stops helping, which hurts exactly the questions about codes and figures that matter
-most for these users. I caught it while reviewing the retrieval code against how Postgres
-full-text search normalises terms, replaced it with a raw-word extractor that keeps identifiers
-like `14.2` and `SKU-4471`, and added a unit test for it (`keywordTerms`).
+### Where the AI was wrong, and how I caught it
+
+**The AI told me the answer checker catches hallucinated numbers. It doesn't, not reliably.**
+The AI wrote `verify()`, its tests passed, and the README it drafted described the checker as
+if it guaranteed correct figures. I didn't accept "tests pass" as proof, so I had it attack its
+own code: feed the checker 15 deliberately wrong or awkward answers and report which wrong ones
+come back as "ok". **7 of the wrong answers passed.** A wrong figure in a sentence without a
+citation isn't checked. Single digits are skipped entirely, so "7 days" passes when the source
+says 5. A wrong number the user typed in the question is ignored. Its own unit tests only
+covered the cases it was designed for.
+
+The same session found a worse bug in the AI's PDF table parser: **empty cells shift values
+into the wrong column**, which produces exactly the cited, confident, wrong answer the users
+fear, and which no answer check can catch, because the wrong value really is in the source.
+
+What I changed as a result: I corrected the README's claims, listed every failure in
+[Known issues](#known-issues-found-by-stress-testing) instead of hiding them, and made
+adversarial testing part of my process (prompt 3 in `docs/AI_PROMPTS.md`).
+
+A smaller one, caught in code review: for keyword search the AI reused a helper that crudely
+stems words ("pricing" → "pric") and passed the stems to Postgres `to_tsquery`, which stems
+again, so terms silently stopped matching. I replaced it with a raw-word extractor that keeps
+identifiers like `14.2` and `SKU-4471`, with a unit test (`keywordTerms`).
 
 ## Project structure
 
@@ -247,4 +295,5 @@ apps/web/
   components/Workspace.tsx     chat, conversations, source viewer
   components/DocumentsPanel.tsx upload, versions, warnings, extracted text, delete
 samples/                       two versions of a policy PDF with a table
+docs/AI_PROMPTS.md             the prompts I used to build and attack the project
 ```
