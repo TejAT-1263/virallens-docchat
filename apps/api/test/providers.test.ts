@@ -16,10 +16,21 @@ import type { ChatRequest, LlmProvider } from '../src/providers/types.js';
 
 let server: Server;
 let base = '';
+let endlessClosed = 0;
 
 before(async () => {
   server = createServer((req, res) => {
     if (req.url?.includes('/hang/')) return; // accept the request, never answer
+    if (req.url?.includes('/endless/')) {
+      // A model that never stops generating; count when the client hangs up.
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const t = setInterval(() => res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'loop ' } }] })}\n\n`), 20);
+      res.on('close', () => {
+        clearInterval(t);
+        endlessClosed++;
+      });
+      return;
+    }
     if (req.url?.includes('/stall/')) {
       // Start a streamed answer, send one token, then go silent.
       res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -83,5 +94,31 @@ describe('fallback provider', () => {
     ctrl.abort();
     const fb = new FallbackLlm(failing(), new MockLlm(), () => {});
     await assert.rejects(collect(fb.stream({ ...req, signal: ctrl.signal })), /503/);
+  });
+});
+
+describe('cancelling a stream stops the provider', () => {
+  const waitFor = async (cond: () => boolean, ms = 3000) => {
+    const t0 = Date.now();
+    while (!cond() && Date.now() - t0 < ms) await new Promise((r) => setTimeout(r, 20));
+    return cond();
+  };
+
+  it('closes the connection when the consumer stops reading (e.g. the loop guard)', async () => {
+    const before = endlessClosed;
+    for await (const _ of new OpenAiLlm('k', 'm', `${base}/endless/v1`).stream(req)) break;
+    assert.ok(await waitFor(() => endlessClosed > before), 'the provider kept generating after we stopped reading');
+  });
+
+  it('closes the connection when the request is aborted mid-stream (e.g. the user left)', async () => {
+    const before = endlessClosed;
+    const ctrl = new AbortController();
+    let n = 0;
+    await assert.rejects(async () => {
+      for await (const _ of new OpenAiLlm('k', 'm', `${base}/endless/v1`).stream({ ...req, signal: ctrl.signal })) {
+        if (++n === 2) ctrl.abort();
+      }
+    });
+    assert.ok(await waitFor(() => endlessClosed > before), 'the provider kept generating after the abort');
   });
 });

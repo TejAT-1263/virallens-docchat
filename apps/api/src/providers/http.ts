@@ -23,7 +23,11 @@ export async function postJson(
   for (let attempt = 0; attempt <= retries; attempt++) {
     const ctrl = new AbortController();
     const onAbort = () => ctrl.abort(signal?.reason);
+    // Stays attached for the life of the response: cancelling mid-stream (user left, or
+    // the loop guard fired) must close the HTTP request, or the model keeps generating
+    // and blocks the next request behind it.
     signal?.addEventListener('abort', onAbort, { once: true });
+    let keepListener = false;
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
@@ -37,7 +41,10 @@ export async function postJson(
         signal: ctrl.signal,
       });
       clearTimeout(timer);
-      if (res.ok) return res;
+      if (res.ok) {
+        keepListener = true;
+        return res;
+      }
       const text = await res.text().catch(() => '');
       // Retry rate limits and transient server errors; fail fast on everything else.
       if ((res.status === 429 || res.status >= 500) && attempt < retries) {
@@ -52,7 +59,7 @@ export async function postJson(
       if (err instanceof ProviderError || signal?.aborted || attempt >= retries) break;
       await sleep(500 * 2 ** attempt);
     } finally {
-      signal?.removeEventListener('abort', onAbort);
+      if (!keepListener) signal?.removeEventListener('abort', onAbort);
     }
   }
   if (lastErr instanceof ProviderError) throw lastErr;
@@ -100,6 +107,7 @@ export async function* lines(res: Response): AsyncIterable<string> {
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buf = '';
+  let finished = false;
   try {
     for (;;) {
       const { done, value } = await withTimeout(reader.read(), config.PROVIDER_TIMEOUT_MS, 'AI provider stopped streaming', () => {
@@ -114,8 +122,12 @@ export async function* lines(res: Response): AsyncIterable<string> {
         if (line.trim()) yield line;
       }
     }
+    finished = true;
   } finally {
-    reader.releaseLock();
+    // Leaving early (consumer stopped reading, loop guard, error): close the connection
+    // so the provider stops generating. Releasing the lock alone leaves it running.
+    if (!finished) await reader.cancel().catch(() => {});
+    else reader.releaseLock();
   }
   if (buf.trim()) yield buf;
 }
