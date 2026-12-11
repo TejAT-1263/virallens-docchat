@@ -100,15 +100,33 @@ export async function answerQuestion(userId: string, opts: AnswerOptions): Promi
   let raw = '';
   let buffered = '';
   let decided = false;
+  // Our own abort, linked to the caller's, so a runaway generation can be stopped.
+  const gen = new AbortController();
+  const onCallerAbort = () => gen.abort(opts.signal?.reason);
+  opts.signal?.addEventListener('abort', onCallerAbort, { once: true });
+  let checkedAt = 0;
+  let loopCut = false;
   for await (const token of llm.stream({
     system: ANSWER_SYSTEM,
     // No chat history here: the (rewritten) question carries the context, and earlier
     // answers in the prompt made a small model answer the previous question again.
     messages: [{ role: 'user', content: prompt }],
     maxTokens: 1500,
-    signal: opts.signal,
+    signal: gen.signal,
   })) {
     raw += token;
+    // Small models sometimes fall into a loop ("ORD-1006, ORD-1006, ORD-1006, ...") until
+    // they hit the token limit, which took 88 s on llama3.2:3b. Stop as soon as a loop shows.
+    if (raw.length - checkedAt >= 80) {
+      checkedAt = raw.length;
+      const cut = repetitionCutPoint(raw);
+      if (cut >= 0) {
+        raw = raw.slice(0, cut).trimEnd();
+        loopCut = true;
+        gen.abort(new Error('repetition'));
+        break;
+      }
+    }
     if (!decided) {
       buffered += token;
       const trimmed = buffered.trimStart();
@@ -120,6 +138,8 @@ export async function answerQuestion(userId: string, opts: AnswerOptions): Promi
     if (!raw.trimStart().startsWith(NOT_FOUND_MARKER)) opts.onToken?.(token);
   }
 
+  opts.signal?.removeEventListener('abort', onCallerAbort);
+  if (loopCut) warnings.push('The answer started repeating itself and was cut short.');
   let text = normalizeCitations(raw.trim());
   // Models sometimes refuse with a preamble ("I'm sorry, NOT_FOUND: ...").
   // A refusal with no citations is a refusal wherever the marker appears.
@@ -318,6 +338,34 @@ export function verify(text: string, sources: RetrievedChunk[], _question: strin
 
 const ABSENCE_RE =
   /\b(not (explicitly |directly |clearly )?(stated|mentioned|specified|provided|given|listed|included|available|found|defined)|(does|do) not (contain|mention|say|specify|include|state|provide|list)|doesn't (contain|mention|say|specify|include|state|list)|no (information|mention|details?|data) (about|on|of|regarding|for))\b/i;
+
+/**
+ * Where a generation has started looping, or -1. Looks for the same run of 1-20
+ * words repeated back to back at the end of the text: 3+ copies of a unit of 20+
+ * characters, or 6+ copies (60+ characters in total) of a shorter one, so a
+ * legitimately repetitive table row isn't cut. Returns the position just after
+ * the first copy, so one copy is kept.
+ */
+export function repetitionCutPoint(text: string): number {
+  const tail = text.slice(-1500);
+  const base = text.length - tail.length;
+  const toks = [...tail.matchAll(/\S+/g)].map((m) => ({ w: m[0], at: m.index! }));
+  for (let k = 1; k <= 20 && k * 3 <= toks.length; k++) {
+    const unit = toks.slice(-k).map((t) => t.w);
+    let copies = 1;
+    while ((copies + 1) * k <= toks.length) {
+      const start = toks.length - (copies + 1) * k;
+      if (!unit.every((w, i) => toks[start + i]!.w === w)) break;
+      copies++;
+    }
+    const unitLen = unit.join(' ').length + 1;
+    if ((unitLen >= 20 && copies >= 3) || (copies >= 6 && copies * unitLen >= 60)) {
+      const firstCopyEnd = toks.length - (copies - 1) * k;
+      return base + toks[firstCopyEnd]!.at;
+    }
+  }
+  return -1;
+}
 
 /** Replace a sentence's citations with [n], placed before its final punctuation. */
 export function withCitation(sentence: string, n: number): string {

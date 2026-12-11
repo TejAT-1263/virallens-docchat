@@ -4,7 +4,7 @@ import './helpers.js';
 import { chunkBlocks } from '../src/ingest/chunk.js';
 import { parseCsv, detectKind } from '../src/ingest/parse.js';
 import { isPlausibleAiInstruction, scanForInjection } from '../src/ingest/review.js';
-import { buildPrompt, fitToBudget, normalizeCitations, verify } from '../src/rag/answer.js';
+import { buildPrompt, fitToBudget, normalizeCitations, repetitionCutPoint, verify } from '../src/rag/answer.js';
 import type { RetrievedChunk } from '../src/rag/retrieve.js';
 import { keywordTerms } from '../src/rag/retrieve.js';
 
@@ -85,6 +85,16 @@ describe('answer verification', () => {
     const r = verify('The maximum salary for grade G4 is not explicitly stated in the provided sources.', [src('G4 | Lead | 20,00,000 |  | 90 days')], 'x', []);
     assert.equal(r.status, 'not_found');
     assert.match(r.content, /^I couldn't find this in your documents\./);
+  });
+
+  it('detects a generation loop but not legitimately repetitive text', () => {
+    const loop = 'Pune is at Baner Road [1]. Orders: ORD-1006, ORD-1006, ORD-1006, ORD-1006, ORD-1006, ORD-1006, ORD-1006,';
+    assert.equal(loop.slice(0, repetitionCutPoint(loop)), 'Pune is at Baner Road [1]. Orders: ORD-1006, ');
+    const sentenceLoop = 'Sick leave is 12 days per year [1]. Sick leave is 12 days per year [1]. Sick leave is 12 days per year [1].';
+    assert.equal(sentenceLoop.slice(0, repetitionCutPoint(sentenceLoop)), 'Sick leave is 12 days per year [1]. ');
+    assert.equal(repetitionCutPoint('It is 12 days. It is 12 days.'), -1, 'a sentence said twice is not a loop');
+    assert.equal(repetitionCutPoint('| Annual | Yes |\n| Sick | Yes |\n| Maternity | Yes |\n| Paternity | Yes |'), -1);
+    assert.equal(repetitionCutPoint('Yes, yes, yes, yes.'), -1);
   });
 
   it('keeps the best sources within the prompt budget', () => {

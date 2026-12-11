@@ -32,8 +32,18 @@ class PollutingLlm extends MockLlm {
     }
     return super.complete(req);
   }
+  /** When set, the answer starts normally and then repeats forever (a degenerate loop). */
+  loopForever = false;
   override async *stream(req: ChatRequest): AsyncIterable<string> {
     this.calls.push(req);
+    if (this.loopForever) {
+      yield 'The Pune office is at Baner Road [1]. Pune also appears in orders ';
+      for (;;) {
+        if (req.signal?.aborted) throw new Error('aborted');
+        yield 'ORD-1006, ';
+        await new Promise((r) => setImmediate(r));
+      }
+    }
     yield* super.stream(req);
   }
 }
@@ -131,5 +141,21 @@ describe('multi-turn answers', () => {
     const v = (await request(app).get(`/api/documents/${up.body.documentId}`).set(H)).body.document.versions[0];
     assert.equal(v.status, 'ready');
     assert.ok(!v.warnings.some((w: string) => /instructions aimed at an AI/.test(w)), JSON.stringify(v.warnings));
+  });
+
+  it('stops a model that loops forever and keeps the useful part', async () => {
+    const t = (await request(app).post('/api/auth/login').send({ email: 'turns@example.com', password: 'password123' })).body.token;
+    const H = { authorization: `Bearer ${t}` };
+    const conv = (await request(app).post('/api/conversations').set(H)).body.conversation.id;
+    llm.loopForever = true;
+    const t0 = Date.now();
+    const done = parseSse(
+      (await request(app).post(`/api/conversations/${conv}/messages`).set(H).send({ content: 'Where is the Pune office?' })).text,
+    ).find((e) => e.event === 'done')!.data;
+    llm.loopForever = false;
+    assert.ok(Date.now() - t0 < 5000, 'returns quickly instead of running until the token limit');
+    assert.match(done.content, /Baner Road/);
+    assert.ok((done.content.match(/ORD-1006/g) ?? []).length <= 1, done.content);
+    assert.ok(done.warnings.some((w: string) => /repeating itself/.test(w)));
   });
 });
