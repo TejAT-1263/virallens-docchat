@@ -138,7 +138,9 @@ Question ─► rewrite follow-up ─► hybrid search over CURRENT versions ─
 
 **Answering** (`apps/api/src/rag`)
 
-1. Follow-ups ("and the Gold plan?") are rewritten into standalone questions for retrieval.
+1. Follow-ups ("and the Gold plan?", "is that refundable?") are rewritten into standalone questions
+   for retrieval. Complete questions are searched exactly as written, and earlier messages are not
+   sent to the answering step (both lessons from testing with a small local model; see below).
 2. **Hybrid retrieval** over the user's current versions only: pgvector cosine similarity
    (paraphrases) + Postgres full-text search (exact codes, clause numbers, figures), fused with
    Reciprocal Rank Fusion, top 8.
@@ -277,6 +279,7 @@ Privacy held in every case. Everything below was found that way; each fix has a 
 | 10 | Images in a document rendered in the Source view, letting a document's author track when it was opened | **Fixed**: shown as text |
 | 11 | Two identical uploads at the same instant (or seconds apart, while the first was still processing) both succeeded | **Fixed**: per-user advisory lock, duplicates include queued uploads (`limits.test.ts`) |
 | 12 | `[1, 2]` and `(Source 1)` citations not recognised; a refusal with a preamble shown as an odd answer | **Fixed** |
+| 13 | Found by running the real app with `llama3.2:3b`: in a chat, a complete follow-on question was "rewritten" with the previous topic bolted on ("…request a refund after the monthly price of the Gold plan is $199?"), so it was refused with a reason about the previous question | **Fixed**: only questions that refer back are rewritten, and chat history is no longer sent to the answering step (`conversation.test.ts`, with a stub model that pollutes rewrites the same way) |
 
 Still open, by choice or for later: correct arithmetic and "1.5M"-style figures are flagged as
 "verify" (safe direction); Hindi and other non-Latin words are ignored by keyword search and the
@@ -284,7 +287,7 @@ model may answer in English; Latin-1 text files are rejected; a 500-page PDF pea
 
 ## Tests
 
-`npm test` runs 43 tests against a real Postgres with offline providers, and `npm run e2e` drives
+`npm test` runs 46 tests against a real Postgres with offline providers, and `npm run e2e` drives
 a real browser through the whole journey. CI runs both on every push. Covered:
 
 - cross-user isolation through the API **and** directly at the database (RLS blocks reads with no
@@ -297,6 +300,7 @@ a real browser through the whole journey. CI runs both on every push. Covered:
 - the hostile PDF layouts from stress testing (`parsing.test.ts`)
 - provider timeouts and fallback against a real hanging HTTP server (`providers.test.ts`)
 - simultaneous duplicate uploads and per-user rate limits (`limits.test.ts`)
+- multi-turn chats: complete questions are not rewritten and history doesn't leak into answers (`conversation.test.ts`)
 - end to end in Chromium (`e2e/journey.spec.ts`): sign up, upload, summary and AI-instruction
   warning, cited answer and source passage, refusal, new version, isolation between accounts,
   delete with redaction, and no requests to third-party hosts
@@ -348,6 +352,12 @@ have been treated as complete; the test against a real hanging server caught it.
 were flaky for reasons that had nothing to do with the product: a test PDF embedded the current
 time, and an assertion matched "777" inside a random UUID. I traced both instead of re-running
 until green.
+
+The mock model used in tests can hide behaviour that only a real model shows. Running the full
+app in Docker against `llama3.2:3b` found one more bug that 43 passing tests had missed: in a
+multi-turn chat, the question-rewriting step dragged the previous topic into complete questions,
+and the answering step leaned on earlier answers. I reproduced it with a stub model that behaves
+the same way, confirmed the new test fails on the old code, and fixed it (issue 13 above).
 
 A smaller one, caught in code review: for keyword search the AI reused a helper that crudely
 stems words ("pricing" → "pric") and passed the stems to Postgres `to_tsquery`, which stems

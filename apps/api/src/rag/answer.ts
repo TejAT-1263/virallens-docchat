@@ -43,8 +43,12 @@ export async function answerQuestion(userId: string, opts: AnswerOptions): Promi
   const llm = getLlm();
 
   // 1. Make follow-ups ("what about the second plan?") searchable on their own.
+  // Only for questions that actually lean on the conversation: rewriting a
+  // question that is already complete lets the model drag the previous topic
+  // into it ("...refund AFTER the Gold plan is $199?"), which steered search and
+  // answer to the wrong subject when tested with a small local model.
   let searchQuery = opts.question;
-  if (opts.history.length > 0) {
+  if (opts.history.length > 0 && looksLikeFollowUp(opts.question)) {
     opts.onStatus?.('Understanding your question…');
     try {
       const transcript = opts.history
@@ -96,7 +100,9 @@ export async function answerQuestion(userId: string, opts: AnswerOptions): Promi
   let decided = false;
   for await (const token of llm.stream({
     system: ANSWER_SYSTEM,
-    messages: [...opts.history.slice(-4).map((m) => ({ ...m, content: m.content.slice(0, 2000) })), { role: 'user', content: prompt }],
+    // No chat history here: the (rewritten) question carries the context, and earlier
+    // answers in the prompt made a small model answer the previous question again.
+    messages: [{ role: 'user', content: prompt }],
     maxTokens: 1500,
     signal: opts.signal,
   })) {
@@ -122,6 +128,21 @@ export async function answerQuestion(userId: string, opts: AnswerOptions): Promi
   }
   if (markerAt >= 0) text = text.replace(NOT_FOUND_MARKER, '').trim(); // partial answer: keep the cited part
   return verify(text, sources, opts.question, warnings);
+}
+
+const FOLLOW_UP_START = /^(and|also|but|so|then|what about|how about|and what about|same for|ok|okay)\b/i;
+const BACK_REFERENCE =
+  /\b(it|its|it's|they|them|their|that|this|these|those|he|she|him|her|there|the same|the other|the former|the latter|(the )?(first|second|third|last|previous|above) (one|plan|option|item|point|clause|row|document))\b/i;
+
+/**
+ * True when a question probably depends on the conversation ("and Silver?",
+ * "is that refundable?", "the second one"). Self-contained questions are sent
+ * to search exactly as the user wrote them.
+ */
+export function looksLikeFollowUp(question: string): boolean {
+  const q = question.trim();
+  const words = q.split(/\s+/).filter(Boolean);
+  return words.length <= 4 || FOLLOW_UP_START.test(q) || BACK_REFERENCE.test(q);
 }
 
 /** Keep the best-ranked sources that fit the prompt budget (always at least one). */

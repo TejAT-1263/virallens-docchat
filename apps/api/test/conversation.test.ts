@@ -1,0 +1,87 @@
+/**
+ * Multi-turn conversations. Found by running the real app against llama3.2:3b:
+ * a complete follow-on question was "rewritten" with the previous topic
+ * dragged in, and earlier answers in the prompt made the model answer the
+ * previous question again. This stub LLM reproduces that behaviour.
+ */
+import assert from 'node:assert/strict';
+import { after, before, describe, it } from 'node:test';
+import request from 'supertest';
+import { drain, makePdf, parseSse, setup } from './helpers.js';
+import { looksLikeFollowUp } from '../src/rag/answer.js';
+import { MockLlm } from '../src/providers/mock.js';
+import { setProviders } from '../src/providers/index.js';
+import type { ChatRequest } from '../src/providers/types.js';
+
+class PollutingLlm extends MockLlm {
+  calls: ChatRequest[] = [];
+  override async complete(req: ChatRequest): Promise<string> {
+    this.calls.push(req);
+    if (req.system.includes('STANDALONE_QUESTION')) {
+      const latest = req.messages[0]!.content.match(/Latest question:\s*([\s\S]*)$/)![1]!.trim();
+      // What the 3B model did: keep the question but bolt the previous topic on.
+      return `${latest.replace(/\?$/, '')} after the monthly price of the Gold plan is $199?`;
+    }
+    return super.complete(req);
+  }
+  override async *stream(req: ChatRequest): AsyncIterable<string> {
+    this.calls.push(req);
+    yield* super.stream(req);
+  }
+}
+
+let app: Awaited<ReturnType<typeof setup>>['app'];
+let pool: Awaited<ReturnType<typeof setup>>['pool'];
+const llm = new PollutingLlm();
+
+before(async () => {
+  ({ app, pool } = await setup());
+  setProviders({ llm });
+});
+after(async () => {
+  await pool.end();
+});
+
+describe('follow-up detection', () => {
+  it('treats complete questions as standalone and references back as follow-ups', () => {
+    assert.equal(looksLikeFollowUp('How many days do customers have to request a refund?'), false);
+    assert.equal(looksLikeFollowUp('What is the monthly price of the Gold plan?'), false);
+    assert.equal(looksLikeFollowUp('And what about Silver?'), true);
+    assert.equal(looksLikeFollowUp('Is that refundable?'), true);
+    assert.equal(looksLikeFollowUp('What does the second one cost?'), true);
+    assert.equal(looksLikeFollowUp('Silver?'), true);
+  });
+});
+
+describe('multi-turn answers', () => {
+  it('does not drag the previous topic into a complete follow-on question', async () => {
+    const t = (await request(app).post('/api/auth/signup').send({ email: 'turns@example.com', password: 'password123' })).body.token;
+    const H = { authorization: `Bearer ${t}` };
+    await request(app).post('/api/documents').set(H).attach('file', await makePdf({ refundDays: '14', goldPrice: '$199' }), 'Policy.pdf').expect(202);
+    await drain();
+    const conv = (await request(app).post('/api/conversations').set(H)).body.conversation.id;
+    const ask = async (q: string) =>
+      parseSse((await request(app).post(`/api/conversations/${conv}/messages`).set(H).send({ content: q })).text).find((e) => e.event === 'done')!.data;
+
+    await ask('What is the monthly price of the Gold plan?');
+    llm.calls = [];
+    const second = await ask('How many days do customers have to request a refund?');
+
+    assert.ok(!llm.calls.some((c) => c.system.includes('STANDALONE_QUESTION')), 'a complete question must not be rewritten');
+    const answerCall = llm.calls.find((c) => !c.system.includes('STANDALONE_QUESTION'))!;
+    assert.equal(answerCall.messages.length, 1, 'earlier messages must not be sent to the answering step');
+    assert.doesNotMatch(answerCall.messages[0]!.content, /<interpreted_question>/);
+    assert.match(second.content, /14 days/);
+  });
+
+  it('still rewrites a real follow-up for search', async () => {
+    llm.calls = [];
+    const t = (await request(app).post('/api/auth/login').send({ email: 'turns@example.com', password: 'password123' })).body.token;
+    const H = { authorization: `Bearer ${t}` };
+    const conv = (await request(app).post('/api/conversations').set(H)).body.conversation.id;
+    await request(app).post(`/api/conversations/${conv}/messages`).set(H).send({ content: 'What is the monthly price of the Gold plan?' });
+    llm.calls = [];
+    await request(app).post(`/api/conversations/${conv}/messages`).set(H).send({ content: 'And what about Silver?' });
+    assert.ok(llm.calls.some((c) => c.system.includes('STANDALONE_QUESTION')), 'a follow-up is rewritten');
+  });
+});
