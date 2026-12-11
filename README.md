@@ -282,6 +282,22 @@ Privacy held in every case. Everything below was found that way; each fix has a 
 | 12 | `[1, 2]` and `(Source 1)` citations not recognised; a refusal with a preamble shown as an odd answer | **Fixed** |
 | 13 | Found by running the real app with `llama3.2:3b`: in a chat, a complete follow-on question was "rewritten" with the previous topic bolted on ("…request a refund after the monthly price of the Gold plan is $199?"), so it was refused with a reason about the previous question | **Fixed**: only questions that refer back are rewritten, and chat history is no longer sent to the answering step (`conversation.test.ts`, with a stub model that pollutes rewrites the same way) |
 | 14 | Found with a real cover letter: the phone number was in the only passage the model saw, but "I meant the phone number" wasn't treated as a follow-up, and later clarifications were rewritten back into the earlier question ("number written"), so it kept answering "85–90%" or "not found" | **Fixed**: corrections ("I meant…", "no,", "I'm talking about…") count as follow-ups; the rewriting prompt favours the user's latest message and never copies earlier answers; the rewritten question becomes the question in the prompt. Replayed the same chat live: every correction now answers "+91 94271-17760 [1]" |
+| 15 | Real-model QA sweep: the AI-instruction scan flagged normal handbook and contract text ("employees must…") as instructions aimed at an AI | **Fixed**: a flag is kept only if the quote is verbatim in the document and actually addresses an AI or matches an injection pattern (`conversation.test.ts`) |
+| 16 | The model cited the right passage under the wrong number, or wrote "the document does not state X" with no citation | **Fixed**: citations are repaired to the passage that contains the figure; an uncited "not stated" answer becomes a proper refusal (`unit.test.ts`) |
+| 17 | "what about maternity?" after a sick-leave question was rewritten as a question about both | **Fixed**: the rewriting prompt says the new item replaces the old one, with examples |
+| 18 | A 3B model sometimes repeated the same phrase until the timeout (88 s for "address of the Pune office") | **Fixed**: a repetition guard stops the stream and keeps the answer up to the loop, with a warning; it also handles streams that stop mid-word (`conversation.test.ts`) |
+| 19 | After the loop guard stopped reading, the app released the stream but never closed the connection, so Ollama kept generating and the next question waited until the 90 s timeout | **Fixed**: the request is cancelled when a stream is abandoned or aborted (`providers.test.ts`, against a real streaming server that records the hang-up) |
+
+**Real-model QA sweep.** A script on an 8 GB M1 runs 80 checks against the Docker build with
+`llama3.2:3b` and `nomic-embed-text`: seven realistic documents (PDF handbook with tables across
+pages, invoice with Indian number formats, DOCX contract, CSV, Markdown resume, two-column
+newsletter, a vendor file with a hidden prompt injection), single questions, refusals, multi-turn
+corrections, versioning, deletion and cross-user isolation. Results by run: 73, 77, 79, 79, then
+**80/80** (average answer 4.0 s). Two early "failures" were mistakes in my expectations, not the app,
+and were corrected openly. A browser test (Chrome, 14 checks: upload, Details and extracted text,
+cited answer, Source view, follow-up, refusal, injection badge, delete redaction, no console errors,
+no third-party requests) passes. These runs are evidence for these documents and this model, not
+a guarantee for every document.
 
 Still open, by choice or for later: correct arithmetic and "1.5M"-style figures are flagged as
 "verify" (safe direction); Hindi and other non-Latin words are ignored by keyword search and the
@@ -289,7 +305,7 @@ model may answer in English; Latin-1 text files are rejected; a 500-page PDF pea
 
 ## Tests
 
-`npm test` runs 47 tests against a real Postgres with offline providers, and `npm run e2e` drives
+`npm test` runs 56 tests against a real Postgres with offline providers, and `npm run e2e` drives
 a real browser through the whole journey. CI runs both on every push. Covered:
 
 - cross-user isolation through the API **and** directly at the database (RLS blocks reads with no
