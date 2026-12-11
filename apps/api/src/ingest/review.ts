@@ -61,7 +61,11 @@ export async function reviewDocument(title: string, blocks: Block[]): Promise<Re
     };
     if (typeof json.summary === 'string') summary = json.summary.slice(0, 1200);
     if (Array.isArray(json.instructions_to_ai)) {
-      llmFlags = json.instructions_to_ai.filter((x): x is string => typeof x === 'string').slice(0, 3);
+      const docText = normalise(blocks.map((b) => (b.kind === 'table' ? b.rows.flat().join(' ') : b.text)).join(' '));
+      llmFlags = json.instructions_to_ai
+        .filter((x): x is string => typeof x === 'string')
+        .filter((q) => isPlausibleAiInstruction(q, docText))
+        .slice(0, 3);
     }
   } catch {
     // Summary is a convenience; ingestion must not fail because of it.
@@ -76,6 +80,24 @@ export async function reviewDocument(title: string, blocks: Block[]): Promise<Re
     );
   }
   return { summary, warnings };
+}
+
+const normalise = (s: string) => s.toLowerCase().replace(/[“”"'‘’]/g, '').replace(/\s+/g, ' ').trim();
+const ADDRESSES_AI =
+  /\b(ai|a\.i\.|artificial intelligence|assistants?|chat ?bots?|llms?|language models?|gpt|chatgpt|claude|gemini|copilot|system prompt|prompts?)\b/i;
+
+/**
+ * The model's own list of "instructions to an AI" is only a hint. Tested on
+ * llama3.2:3b it flagged ordinary sentences ("Full-time employees receive 24
+ * days of paid annual leave", "Neither party is liable for indirect damages"),
+ * and a false alarm on every normal file would teach users to ignore real ones.
+ * Keep a quote only if it is really in the document AND it actually addresses
+ * an AI or matches a known injection pattern.
+ */
+export function isPlausibleAiInstruction(quote: string, normalisedDocText: string): boolean {
+  const q = normalise(quote);
+  if (q.length < 8 || !normalisedDocText.includes(q)) return false;
+  return ADDRESSES_AI.test(quote) || INJECTION_PATTERNS.some((re) => re.test(quote));
 }
 
 export const escapeAttr = (s: string) => s.replace(/[&"<>]/g, (c) => ({ '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' })[c]!);

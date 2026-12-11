@@ -224,7 +224,7 @@ export function normalizeCitations(text: string): string {
 export function verify(text: string, sources: RetrievedChunk[], _question: string, warnings: string[]): AnswerResult {
   const used = new Set<number>();
   let invalid = 0;
-  const content = normalizeCitations(text).replace(CITE_RE, (m, d: string) => {
+  let content = normalizeCitations(text).replace(CITE_RE, (m, d: string) => {
     const n = Number(d);
     if (n >= 1 && n <= sources.length) {
       used.add(n);
@@ -235,6 +235,11 @@ export function verify(text: string, sources: RetrievedChunk[], _question: strin
   });
   if (invalid) warnings.push('The answer referenced sources that do not exist; those references were removed.');
 
+  // An uncited "the documents don't say" is a refusal, not an unverified answer.
+  if (used.size === 0 && ABSENCE_RE.test(content)) {
+    return { content: `I couldn't find this in your documents. ${firstSentences(content, 2)}`, status: 'not_found', citations: [], warnings, documentIds: [] };
+  }
+
   let status: AnswerStatus = 'ok';
   if (used.size === 0) {
     status = 'unverified';
@@ -242,20 +247,39 @@ export function verify(text: string, sources: RetrievedChunk[], _question: strin
   }
 
   const unmatched = new Set<string>();
-  const citesIn = (s: string) => [...s.matchAll(CITE_RE)].map((m) => Number(m[1])).filter((n) => used.has(n));
+  const citesIn = (s: string) => [...s.matchAll(CITE_RE)].map((m) => Number(m[1])).filter((n) => n >= 1 && n <= sources.length);
+  const sourceNums = sources.map((src) => normNumbers(src.content));
+  let repaired = 0;
   if (used.size > 0) {
-    for (const line of content.split(/\n+/)) {
-      const lineCites = citesIn(line);
-      for (const sentence of line.split(/(?<=[.!?])\s+/)) {
+    const lines = content.split('\n');
+    for (let li = 0; li < lines.length; li++) {
+      const lineCites = citesIn(lines[li]!);
+      const sentences = lines[li]!.split(/(?<=[.!?])\s+/);
+      for (let si = 0; si < sentences.length; si++) {
+        const sentence = sentences[si]!;
         let cites = citesIn(sentence);
         if (!cites.length) cites = lineCites.length ? lineCites : [...used];
-        const pool = normNumbers(cites.map((n) => sources[n - 1]?.content ?? '').join('\n'));
+        const pool = cites.map((n) => sourceNums[n - 1] ?? '').join('\n');
         const body = normNumbers(sentence.replace(CITE_RE, '').replace(/^\s*(\d+[.)]|[-*•])\s+/, ''));
-        for (const num of numbersIn(body)) {
-          if (!containsNumber(pool, num)) unmatched.add(num);
-        }
+        const missing = numbersIn(body).filter((num) => !containsNumber(pool, num));
+        if (!missing.length) continue;
+        // Citation repair: small models often cite the wrong passage number ([2] instead
+        // of [1]). If ONE passage the model was given contains every figure in this
+        // sentence, the claim is supported: point the citation at that passage so the
+        // user sees the figure when they click it. Otherwise the figures are unverified.
+        const nums = numbersIn(body);
+        const k = sourceNums.findIndex((p) => nums.every((num) => containsNumber(p, num)));
+        if (k >= 0) {
+          sentences[si] = withCitation(sentence, k + 1);
+          used.add(k + 1);
+          repaired++;
+        } else for (const num of missing) unmatched.add(num);
       }
+      lines[li] = sentences.join(' ');
     }
+    content = lines.join('\n');
+    // Drop citations that no sentence uses any more.
+    for (const n of [...used]) if (!citesIn(content).includes(n)) used.delete(n);
   }
   if (unmatched.size) {
     status = 'unverified';
@@ -291,6 +315,18 @@ export function verify(text: string, sources: RetrievedChunk[], _question: strin
     documentIds: [...new Set(citations.map((c) => c.documentId))],
   };
 }
+
+const ABSENCE_RE =
+  /\b(not (explicitly |directly |clearly )?(stated|mentioned|specified|provided|given|listed|included|available|found|defined)|(does|do) not (contain|mention|say|specify|include|state|provide|list)|doesn't (contain|mention|say|specify|include|state|list)|no (information|mention|details?|data) (about|on|of|regarding|for))\b/i;
+
+/** Replace a sentence's citations with [n], placed before its final punctuation. */
+export function withCitation(sentence: string, n: number): string {
+  const bare = sentence.replace(CITE_RE, '').replace(/\s+([.!?:,;])/g, '$1').trimEnd();
+  const m = bare.match(/^([\s\S]*?)([.!?:]*)$/)!;
+  return `${m[1]!.trimEnd()} [${n}]${m[2]}`;
+}
+
+const firstSentences = (s: string, n: number) => s.split(/(?<=[.!?])\s+/).slice(0, n).join(' ').trim();
 
 /** "1,250,000" -> "1250000" so formatting differences in thousands separators don't matter. */
 const normNumbers = (s: string) => s.replace(/(\d),(?=\d)/g, '$1');

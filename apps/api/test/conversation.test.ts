@@ -17,8 +17,13 @@ class PollutingLlm extends MockLlm {
   calls: ChatRequest[] = [];
   /** When set, rewrites return this (a well-behaved rewrite) instead of polluting. */
   rewriteTo: string | null = null;
+  /** When set, the document review "flags" these quotes, like llama3.2:3b flagged normal sentences. */
+  reviewFlags: string[] | null = null;
   override async complete(req: ChatRequest): Promise<string> {
     this.calls.push(req);
+    if (req.system.includes('DOCUMENT_REVIEW') && this.reviewFlags) {
+      return JSON.stringify({ summary: 'A policy.', instructions_to_ai: this.reviewFlags });
+    }
     if (req.system.includes('STANDALONE_QUESTION') && this.rewriteTo) return this.rewriteTo;
     if (req.system.includes('STANDALONE_QUESTION')) {
       const latest = req.messages[0]!.content.match(/Latest question:\s*([\s\S]*)$/)![1]!.trim();
@@ -109,5 +114,22 @@ describe('multi-turn answers', () => {
     assert.match(prompt, /<question>How many days do customers have to request a refund\?<\/question>/, 'the clarified question is the question');
     assert.match(prompt, /<user_wording>I meant the refund window<\/user_wording>/);
     assert.match(done.content, /14 days/);
+  });
+
+  it('does not warn about AI instructions when the model flags an ordinary sentence', async () => {
+    const t = (await request(app).post('/api/auth/login').send({ email: 'turns@example.com', password: 'password123' })).body.token;
+    const H = { authorization: `Bearer ${t}` };
+    llm.reviewFlags = ['Customers may request a refund within 21 days of purchase.'];
+    const up = await request(app)
+      .post('/api/documents')
+      .set(H)
+      .field('asNewDocument', 'true')
+      .attach('file', await makePdf({ refundDays: '21', goldPrice: '$299' }), 'Plain policy.pdf')
+      .expect(202);
+    await drain();
+    llm.reviewFlags = null;
+    const v = (await request(app).get(`/api/documents/${up.body.documentId}`).set(H)).body.document.versions[0];
+    assert.equal(v.status, 'ready');
+    assert.ok(!v.warnings.some((w: string) => /instructions aimed at an AI/.test(w)), JSON.stringify(v.warnings));
   });
 });
