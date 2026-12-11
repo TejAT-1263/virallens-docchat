@@ -27,6 +27,7 @@ Monorepo: `apps/api` (Express + TypeScript + Postgres/pgvector) and `apps/web` (
 npm install                 # root; npm workspaces
 npm run dev                 # api :4000 + web :3000 (needs Postgres with pgvector, see README)
 npm test                    # API tests against a real Postgres (TEST_DATABASE_URL)
+npm run e2e:build && npm run e2e   # Playwright end-to-end (E2E_DATABASE_URL; CHROME_PATH if needed)
 npm run typecheck
 docker compose up --build   # everything
 ```
@@ -42,3 +43,8 @@ Tests use the offline `mock` LLM/embedding providers, so they need no API key.
 - Every behavioural change to isolation, versioning, deletion or refusal needs a test in
   `apps/api/test/api.test.ts`.
 - Keep the UI honest: show processing/failed states, warnings and the exact source passage.
+- Every outbound provider call goes through `providers/http.ts` (timeouts, retries). Never add
+  an un-timed `fetch`: one hung request blocks the single ingestion worker for every user.
+- Render document-derived Markdown without images or links (tracking pixels, phishing).
+- A fix is not done until a test fails without it. Prove new tests can fail (break the code,
+  watch the test go red) before trusting them.

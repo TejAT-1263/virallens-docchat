@@ -1,5 +1,7 @@
 # DocChat: chat with your documents
 
+[![CI](https://github.com/TejAT-1263/virallens-docchat/actions/workflows/ci.yml/badge.svg)](https://github.com/TejAT-1263/virallens-docchat/actions/workflows/ci.yml)
+
 Sign up, upload your documents (PDF, Word, text, Markdown, CSV) and ask questions in plain language.
 Every answer cites the exact passages it came from. If the answer is not in your documents, it tells
 you so instead of guessing.
@@ -30,6 +32,12 @@ docker compose exec ollama ollama pull llama3.1:8b
 docker compose exec ollama ollama pull nomic-embed-text
 ```
 
+On a Mac, Ollama inside Docker cannot use the GPU, so it is much faster to run Ollama natively
+(`brew install ollama && brew services start ollama`) and set
+`OLLAMA_URL=http://host.docker.internal:11434` in `.env`. On an 8 GB machine use
+`OLLAMA_CHAT_MODEL=llama3.2:3b` (about 2 GB). I measured it on an 8 GB M1 MacBook Air at
+roughly 25–30 tokens per second for short answers; long prompts take 15–35 seconds.
+
 ### Providers
 
 | Setting in `.env` | Answers | Embeddings |
@@ -52,9 +60,29 @@ npm install
 cp .env.example .env    # set DATABASE_URL and a provider key
 npm run dev             # API on :4000 (runs migrations on start), web on :3000
 npm test                # API test suite (needs Postgres; uses offline mock providers)
+npm run e2e:build && npm run e2e   # Playwright end-to-end test in a real browser
 ```
 
-Tests create and reset a `docchat_test` database (`TEST_DATABASE_URL` to override).
+Tests create and reset a `docchat_test` database (`TEST_DATABASE_URL` to override); the
+end-to-end test uses `docchat_e2e` (`E2E_DATABASE_URL`). Where Playwright can't download its own
+browser, set `CHROME_PATH` to an installed Chrome. CI runs all of this on every push
+(`.github/workflows/ci.yml`).
+
+### Configuration
+
+Everything is set through environment variables (see `.env.example`); the defaults are sensible.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `LLM_PROVIDER`, `EMBEDDING_PROVIDER` | detected from keys | Which provider answers / embeds |
+| `LLM_FALLBACK_PROVIDER` | none | Second LLM, used only if the first fails before streaming any text |
+| `PROVIDER_TIMEOUT_MS` | 90000 | Max wait for a provider's response, and max silence mid-stream |
+| `OLLAMA_NUM_CTX` | 8192 | Context window requested from Ollama (its default silently truncates long prompts) |
+| `MAX_CONTEXT_CHARS` | 14000 | Characters of source passages per prompt |
+| `RETRIEVAL_TOP_K` | 8 | Passages retrieved per question |
+| `MIN_SIMILARITY` | per embedding model | Below this (and with no keyword hit) the app refuses without calling the LLM |
+| `UPLOADS_PER_HOUR`, `QUESTIONS_PER_HOUR` | 60, 200 | Per-user rate limits |
+| `MAX_UPLOAD_MB`, `MAX_PAGES` | 25, 500 | Upload limits |
 
 ### Deploy
 
@@ -85,10 +113,16 @@ Question ─► rewrite follow-up ─► hybrid search over CURRENT versions ─
 1. The upload is checked by content, not just extension (`%PDF-`, DOCX zip, UTF-8 text). The raw
    bytes sit in `upload_blobs` only until processing finishes, then they are deleted.
 2. A background worker (Postgres queue, `FOR UPDATE SKIP LOCKED`) parses the file.
-   - **PDF**: pdf.js gives positioned text fragments. I rebuild lines from y-coordinates, split
-     lines into cells at column-sized gaps, and treat runs of multi-cell lines as **tables**.
-     Running headers/footers repeated across pages are removed, headings are detected by font size,
-     and hyphenation is repaired. Pages with no text (scans) are reported, not silently skipped.
+   - **PDF**: pdf.js gives positioned text fragments, not lines or tables. I rebuild lines from
+     y-coordinates and split them into cells at column-sized gaps. A run of multi-cell lines is a
+     **table**: its column spans come from the union of every cell's horizontal extent, and each
+     cell is placed by *where* it sits on the page, so an empty cell stays empty instead of
+     pulling later values left. Wrapped cells are merged back into their row, a table continuing
+     on the next page gets its header row copied over, and two columns of long phrases are read
+     as two-column prose, not a table. Running headers/footers are removed only at the top and
+     bottom of pages (only page-number-like lines may differ by their digits). Headings are
+     detected by font size and hyphenation is repaired. Pages with no text (scans) are reported,
+     not silently skipped.
    - **DOCX** via mammoth (tables kept as rows), **Markdown** tables, **CSV** as a table.
 3. **Chunking** follows structure: prose is packed to ~1,400 characters without crossing a
    heading, with a short overlap. Tables are never mixed with prose and are split **by whole row,
@@ -110,15 +144,19 @@ Question ─► rewrite follow-up ─► hybrid search over CURRENT versions ─
    Reciprocal Rank Fusion, top 8.
 3. **Relevance gate**: if nothing is even loosely relevant (low similarity and no keyword hit),
    the API answers "not found" without calling the LLM.
-4. **Grounded prompt** (`prompts.ts`): sources inside `<source id document version pages>` tags,
-   marked as untrusted data; the model must cite every claim, copy figures exactly, say
-   `NOT_FOUND:` when the answer is missing, and point out conflicts.
-5. **Checks after generation** (`verify()` in `answer.ts`): invalid citation numbers are
-   stripped; an answer with no citations is marked *unverified*; multi-digit numbers in a cited
-   sentence must literally appear in the cited source, or the answer is flagged with the
-   unmatched figures. This is a tripwire for mis-copied figures, **not proof that an answer is
-   right** (see [Known issues](#known-issues-found-by-stress-testing)). The real safeguard is
-   that every claim links to its exact source passage.
+4. **Grounded prompt** (`prompts.ts`): the best passages that fit `MAX_CONTEXT_CHARS`, inside
+   `<source id document version pages>` tags and marked as untrusted data; the model must cite
+   every claim, copy figures exactly, say `NOT_FOUND:` when the answer is missing, and point out
+   conflicts. Provider calls time out instead of hanging, and an optional fallback provider takes
+   over if the first one fails before streaming anything.
+5. **Checks after generation** (`verify()` in `answer.ts`): citation styles models actually use
+   (`[1, 2]`, `[1-3]`, `(Source 1)`) are normalised; invalid citation numbers are stripped; an
+   answer with no citations is marked *unverified*; and every number in the answer (including
+   single digits and numbers the user typed) must appear as a whole number in the passage its
+   sentence cites, or the answer is flagged with the unmatched figures. This is a tripwire for
+   wrong figures, **not proof that an answer is right**: it checks numbers, not meaning (see
+   [Stress testing](#stress-testing-what-broke-and-what-i-fixed)). The real safeguard is that
+   every claim links to its exact source passage.
 6. The answer is stored with its citations (document, version, pages, passage) and linked to the
    documents it used, so deleting a document can redact it.
 
@@ -144,10 +182,10 @@ Question ─► rewrite follow-up ─► hybrid search over CURRENT versions ─
   involved; in exchange isolation is a database property that tests can prove.
   **This is the decision I'd defend hardest.**
 - **Refuse, and check the answer, instead of trusting the model.** A deterministic figure check is
-  cheap and catches one damaging failure (a mis-copied multi-digit number). Stress testing showed
-  its limits: it can't judge meaning, so it complements the visible sources rather than replacing
-  them. Trade-off: it flags some correct answers (arithmetic, "1.5M" vs "1,500,000"). I'd rather
-  show a "verify this" warning than hide a wrong figure.
+  cheap and catches the most damaging failure for these users: a wrong number. It can't judge
+  meaning, so it complements the visible sources rather than replacing them. Trade-off: it flags
+  some correct answers (arithmetic, "1.5M" vs "1,500,000"). I'd rather show a "verify this"
+  warning than hide a wrong figure.
 - **Postgres for everything** (users, queue, vectors, full-text). One system to secure, back up
   and delete from, transactional version swaps and deletes. Trade-off: exact (non-ANN) vector
   search per user, which is fine for thousands of chunks per user but not millions (see risks).
@@ -163,6 +201,21 @@ Question ─► rewrite follow-up ─► hybrid search over CURRENT versions ─
   never rendering raw HTML from documents or answers.
 - **fetch-based provider adapters instead of SDKs**: one small interface, four providers, plus
   an offline mock that keeps the test suite deterministic and key-free.
+- **pgvector instead of Pinecone.** Vectors live next to the documents they belong to, so
+  row-level security, version swaps and deletes cover them in the same transaction; there is no
+  second system to keep in sync or to forget during a delete. I'd move to a dedicated vector
+  database (Pinecone, or pgvector with HNSW on its own instance) once a single tenant has millions
+  of chunks or search latency matters more than transactional deletes.
+- **Server-sent events instead of WebSockets** for streaming answers. Streaming is one-way
+  (server to browser), SSE is plain HTTP through any proxy, and a `fetch` stream carries the auth
+  header. WebSockets would earn their keep for two-way features such as live collaboration.
+- **A separate Express API instead of Next.js API routes / Server Actions.** Auth, isolation,
+  the ingestion worker and streaming all live in one long-running Node process with one database
+  pool and one place to enforce `withUser`. The worker needs a persistent process, which
+  serverless route handlers don't give you. Trade-off: two services to deploy, and the web app
+  doesn't use Server Components for data fetching.
+- **Rate limits in memory, keyed by user.** Simple and enough for one API instance; with several
+  instances the counters must move to Postgres or Redis.
 
 ## What I chose not to build (yet), and why
 
@@ -182,53 +235,57 @@ Question ─► rewrite follow-up ─► hybrid search over CURRENT versions ─
 
 ## Biggest risks
 
-1. **Parsing quality on unseen PDFs.** Complex layouts (multi-column pages, merged cells,
-   tables spanning pages, rotated text) can still produce wrong rows. A wrong row produces a
-   confidently cited wrong answer. Mitigations: extraction warnings, the "Extracted text" view,
-   the figure check. The real fix is an evaluation set of real customer documents.
-2. **Hallucinations that pass verification.** The model can cite a real passage but misread it
-   (e.g. pick the wrong row). The number check only proves the figure exists in the source, not
-   that it belongs to the right row.
+1. **Parsing quality on unseen PDFs.** The table parser is heuristic. I fixed the layouts that broke
+   it in testing (empty cells, two columns, wrapped cells, page-spanning tables), but merged cells,
+   nested headers, rotated pages and tables drawn with very small gaps can still produce wrong
+   rows, and a wrong row produces a confidently cited wrong answer. Mitigations: extraction
+   warnings, the "Extracted text" view, the figure check. The real fix is an evaluation set of
+   real customer documents.
+2. **Wrong answers that pass the checks.** The model can cite a real passage but use the wrong row
+   or flip a negation. The figure check proves a number is in the cited passage, not that it
+   belongs to the right row.
 3. **Relevance threshold calibration.** `MIN_SIMILARITY` defaults are per embedding model and
    not calibrated on real data; too high refuses good questions, too low lets the LLM see noise
    (the prompt's `NOT_FOUND` rule is the second line of defence).
 4. **Third-party data processing.** Document text is sent to the configured LLM/embedding
    provider. Customers with strict confidentiality needs should run the Ollama setup or have a DPA
    with the provider.
-5. **Scale.** Exact vector search, an in-process worker, and synchronous parsing of 500-page PDFs on
-   the API host. Next steps: HNSW index with iterative scans, a separate worker service, and per-user
-   quotas and rate limits on uploads and questions (to control cost and abuse).
+5. **Scale and memory.** Exact vector search (measured at about 170 ms over 50,000 chunks), one
+   in-process worker, and PDF parsing on the API host. A 500-page PDF peaked at about 660 MB of
+   memory, too much for a 512 MB cloud instance. Next steps: HNSW index with iterative scans, a
+   separate worker service, and a shared store for rate limits.
 6. **Prompt injection** is reduced, not solved: a sufficiently clever document can still bias
    an answer, which is why sources are always shown.
 
-## Known issues found by stress testing
+## Stress testing: what broke and what I fixed
 
-I ran about 50 adversarial tests (hostile PDF layouts, broken files, races, cross-user attacks,
-deliberately wrong answers fed to the checker, hanging providers and the real local model).
-Privacy held in every case. These are the failures found, most dangerous first. None is fixed
-yet; each one gets a regression test when it is.
+I ran about 50 adversarial tests: hostile PDF layouts, broken files, races, cross-user attacks,
+deliberately wrong answers fed to the checker, hanging providers, and the real local model.
+Privacy held in every case. Everything below was found that way; each fix has a regression test.
 
-| # | Issue | Effect |
+| # | Issue found | Status |
 | --- | --- | --- |
-| 1 | Empty table cells shift later values left a column | `Silver \| $49 \| (blank) \| 10%` is read as "seats = 10%": a **cited, confident, wrong answer** the checker can't catch |
-| 2 | Ollama's default context is 4,096 tokens; longer prompts are cut from the start | Rules and the top source silently disappear (measured: answers correct at ~4.5k estimated tokens, lost at ~6.8k) |
-| 3 | The figure check misses wrong numbers in uncited sentences, single digits ("7 days" vs 5), numbers echoed from the question, numbers from the wrong cited source, invented facts and negations | Some wrong answers are shown as "ok" |
-| 4 | Two-column prose is detected as a table | Sentences are chopped across fake rows |
-| 5 | A table continuing on the next page loses its header | The first row on the new page becomes a fake header |
-| 6 | Wrapped (multi-line) table cells break out of their row | The overflow text is glued onto the next row |
-| 7 | Header/footer removal deletes any line repeated with different numbers, anywhere on the page | Lines like "Total: 1,234" can vanish; a 1,000-page PDF was rejected as "scanned" |
-| 8 | No timeout on provider calls | One hung request freezes all uploads (single worker) and leaves the chat spinner running |
-| 9 | Very large CSVs (200,000 rows) crash chunking | "Maximum call stack size exceeded" |
-| 10 | Markdown images in a document render in the Source view | Viewing a source can make the browser contact a third-party server |
+| 1 | Empty table cells shifted later values one column left (`Silver \| $49 \| (blank) \| 10%` read as "seats = 10%"), a cited, confident, wrong answer | **Fixed**: cells placed by position (`parsing.test.ts`) |
+| 2 | Ollama's 4,096-token default context silently cut the start of long prompts (rules + best source) | **Fixed**: `num_ctx` 8192 and a prompt budget. Verified on an 8 GB M1: prompts of ~6.8k and ~9.1k estimated tokens that failed before now answer correctly |
+| 3 | The figure check missed wrong numbers in uncited sentences, single digits ("7 days" vs 5), numbers echoed from the question, and partial matches ("$19" inside "$199") | **Mostly fixed** (`unit.test.ts`). Of the 9 deliberately wrong answers, 2 were caught before and 6 are now; the 3 still missed are about meaning (a correct number from the wrong row, an invented fact, a flipped negation) and are listed under risks |
+| 4 | Two-column prose read as a table | **Fixed** |
+| 5 | A table continuing on the next page lost its header | **Fixed** |
+| 6 | Wrapped (multi-line) cells broke out of their row | **Fixed** |
+| 7 | Header/footer removal deleted repeated numbered lines anywhere on a page ("Total: 1,234"); a 1,000-page PDF was rejected as "scanned" | **Fixed**: page edges only |
+| 8 | No timeout on provider calls: one hung request froze all uploads and left the chat spinner running | **Fixed**: timeouts for responses and stalled streams, optional fallback provider (`providers.test.ts`, against a real hanging HTTP server) |
+| 9 | A 200,000-row CSV crashed chunking ("Maximum call stack size exceeded") | **Fixed** |
+| 10 | Images in a document rendered in the Source view, letting a document's author track when it was opened | **Fixed**: shown as text |
+| 11 | Two identical uploads at the same instant (or seconds apart, while the first was still processing) both succeeded | **Fixed**: per-user advisory lock, duplicates include queued uploads (`limits.test.ts`) |
+| 12 | `[1, 2]` and `(Source 1)` citations not recognised; a refusal with a preamble shown as an odd answer | **Fixed** |
 
-Smaller: simultaneous duplicate uploads both succeed; `[1, 2]` / `(Source 1)` citations aren't
-recognised; a refusal not starting with `NOT_FOUND:` shows as an odd unverified answer; correct
-arithmetic is flagged; Hindi words are ignored by keyword search; a 500-page PDF peaks around
-660 MB of memory; Latin-1 text files are rejected.
+Still open, by choice or for later: correct arithmetic and "1.5M"-style figures are flagged as
+"verify" (safe direction); Hindi and other non-Latin words are ignored by keyword search and the
+model may answer in English; Latin-1 text files are rejected; a 500-page PDF peaks around 660 MB.
 
 ## Tests
 
-`npm test` runs 22 tests against a real Postgres with offline providers, covering:
+`npm test` runs 43 tests against a real Postgres with offline providers, and `npm run e2e` drives
+a real browser through the whole journey. CI runs both on every push. Covered:
 
 - cross-user isolation through the API **and** directly at the database (RLS blocks reads with no
   `WHERE`, rejects writes for another user, and returns nothing without a user context)
@@ -237,9 +294,16 @@ arithmetic is flagged; Hindi words are ignored by keyword search; a 500-page PDF
 - deletion: no rows left in any table, answers redacted, account deletion
 - refusal when the answer isn't in the documents, PDF table extraction, file-type spoofing,
   prompt-injection detection, the answer checker, CSV parsing, chunking
+- the hostile PDF layouts from stress testing (`parsing.test.ts`)
+- provider timeouts and fallback against a real hanging HTTP server (`providers.test.ts`)
+- simultaneous duplicate uploads and per-user rate limits (`limits.test.ts`)
+- end to end in Chromium (`e2e/journey.spec.ts`): sign up, upload, summary and AI-instruction
+  warning, cited answer and source passage, refusal, new version, isolation between accounts,
+  delete with redaction, and no requests to third-party hosts
 
 To check the tests aren't vacuous: comment out `SET LOCAL ROLE docchat_app` in
-`apps/api/src/db/pool.ts` and run `npm test`. 7 tests fail (isolation, versioning, deletion).
+`apps/api/src/db/pool.ts` and run `npm test`; isolation, versioning and deletion tests fail.
+Likewise, disabling answer redaction on delete makes the end-to-end test fail.
 
 ---
 
@@ -271,9 +335,19 @@ The same session found a worse bug in the AI's PDF table parser: **empty cells s
 into the wrong column**, which produces exactly the cited, confident, wrong answer the users
 fear, and which no answer check can catch, because the wrong value really is in the source.
 
-What I changed as a result: I corrected the README's claims, listed every failure in
-[Known issues](#known-issues-found-by-stress-testing) instead of hiding them, and made
-adversarial testing part of my process (prompt 3 in `docs/AI_PROMPTS.md`).
+What I did about it: fixed the parser (cells placed by position) and the checker (uncited
+sentences, single digits, numbers from the question, whole-number matching), added a regression
+test for every case, corrected the README's claims, and listed the limits that remain
+([Stress testing](#stress-testing-what-broke-and-what-i-fixed)). Adversarial testing is now part
+of my process (prompt 3 in `docs/AI_PROMPTS.md`).
+
+The fixes needed checking too. The first fix for header/footer removal still deleted real lines
+("Invoice 1001", "Invoice 1002" at the top of each page); the regression test caught it. The
+first stalled-stream timeout let the cancelled stream look *finished*, so half an answer would
+have been treated as complete; the test against a real hanging server caught it. And two tests
+were flaky for reasons that had nothing to do with the product: a test PDF embedded the current
+time, and an assertion matched "777" inside a random UUID. I traced both instead of re-running
+until green.
 
 A smaller one, caught in code review: for keyword search the AI reused a helper that crudely
 stems words ("pricing" → "pric") and passed the stems to Postgres `to_tsquery`, which stems
@@ -288,12 +362,15 @@ apps/api/
   src/db/pool.ts               withUser() / withAdmin()
   src/ingest/                  parse (pdf.ts, parse.ts), chunk.ts, review.ts, worker.ts
   src/rag/                     retrieve.ts (hybrid), answer.ts (gate, stream, verify), prompts.ts
-  src/providers/               openai, anthropic, gemini, ollama, mock
+  src/providers/               openai, anthropic, gemini, ollama, mock, fallback; http.ts (timeouts, retries)
   src/routes/                  auth, documents, conversations (SSE)
+  src/lib/                     auth, errors, per-user rate limits
   test/                        integration + unit tests
 apps/web/
   components/Workspace.tsx     chat, conversations, source viewer
   components/DocumentsPanel.tsx upload, versions, warnings, extracted text, delete
 samples/                       two versions of a policy PDF with a table
 docs/AI_PROMPTS.md             the prompts I used to build and attack the project
+e2e/                           Playwright end-to-end test
+.github/workflows/ci.yml       CI: type-check, API tests, build, end-to-end
 ```
