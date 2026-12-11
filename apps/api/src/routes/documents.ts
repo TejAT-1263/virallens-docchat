@@ -46,6 +46,8 @@ documentsRouter.get('/:id', async (req, res) => {
 documentsRouter.get('/:id/chunks', async (req, res) => {
   const id = uuid.parse(req.params.id);
   const chunks = await withUser(req.userId!, async (db) => {
+    // Same answer as GET /:id for a document that isn't yours: not found, not an empty list.
+    if (!(await db.query(`SELECT 1 FROM documents WHERE id = $1`, [id])).rowCount) throw new HttpError(404, 'Document not found.');
     const { rows } = await db.query(
       `SELECT c.id, c.chunk_index AS "index", c.kind, c.page_start AS "pageStart", c.page_end AS "pageEnd", c.heading, c.content
          FROM chunks c JOIN documents d ON d.current_version_id = c.version_id

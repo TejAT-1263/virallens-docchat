@@ -7,6 +7,7 @@ import { isPlausibleAiInstruction, scanForInjection } from '../src/ingest/review
 import { buildPrompt, fitToBudget, normalizeCitations, repetitionCutPoint, verify } from '../src/rag/answer.js';
 import type { RetrievedChunk } from '../src/rag/retrieve.js';
 import { keywordTerms } from '../src/rag/retrieve.js';
+import { ANSWER_SYSTEM, NOT_FOUND_MARKER } from '../src/rag/prompts.js';
 
 const src = (content: string, n = 1): RetrievedChunk => ({
   id: `c${n}`,
@@ -169,5 +170,16 @@ describe('parsing helpers', () => {
     assert.equal(hits.length, 1);
     assert.match(hits[0]!, /^Page 4/);
     assert.equal(scanForInjection([{ kind: 'text', page: 1, text: 'Employees must follow previous safety instructions.' }]).length, 0);
+  });
+});
+
+describe('answer rules', () => {
+  // The model can only be checked live (see README, issue 20); this pins the wording so a later edit
+  // can't drop grounding or refusal while adding interpretation rules.
+  it('keeps grounding and refusal, and maps synonyms such as mobile -> phone', () => {
+    assert.match(ANSWER_SYSTEM, /Use only facts stated in the <source> excerpts/);
+    assert.match(ANSWER_SYSTEM, new RegExp(`reply with exactly "${NOT_FOUND_MARKER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
+    assert.match(ANSWER_SYSTEM, /mobile, cell or contact number means phone number/);
+    assert.match(ANSWER_SYSTEM, /If the source does not state the fact in any wording, follow rule 4/);
   });
 });
