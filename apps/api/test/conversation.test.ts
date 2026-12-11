@@ -15,8 +15,11 @@ import type { ChatRequest } from '../src/providers/types.js';
 
 class PollutingLlm extends MockLlm {
   calls: ChatRequest[] = [];
+  /** When set, rewrites return this (a well-behaved rewrite) instead of polluting. */
+  rewriteTo: string | null = null;
   override async complete(req: ChatRequest): Promise<string> {
     this.calls.push(req);
+    if (req.system.includes('STANDALONE_QUESTION') && this.rewriteTo) return this.rewriteTo;
     if (req.system.includes('STANDALONE_QUESTION')) {
       const latest = req.messages[0]!.content.match(/Latest question:\s*([\s\S]*)$/)![1]!.trim();
       // What the 3B model did: keep the question but bolt the previous topic on.
@@ -50,6 +53,11 @@ describe('follow-up detection', () => {
     assert.equal(looksLikeFollowUp('Is that refundable?'), true);
     assert.equal(looksLikeFollowUp('What does the second one cost?'), true);
     assert.equal(looksLikeFollowUp('Silver?'), true);
+    // Corrections and clarifications (found with a real cover letter: "I meant the phone number").
+    assert.equal(looksLikeFollowUp('I meant the phone number'), true);
+    assert.equal(looksLikeFollowUp("No, I'm talking about the number we can call"), true);
+    assert.equal(looksLikeFollowUp('I am talking about the number on which we can make a call'), true);
+    assert.equal(looksLikeFollowUp('Actually the refund window'), true);
   });
 });
 
@@ -83,5 +91,23 @@ describe('multi-turn answers', () => {
     llm.calls = [];
     await request(app).post(`/api/conversations/${conv}/messages`).set(H).send({ content: 'And what about Silver?' });
     assert.ok(llm.calls.some((c) => c.system.includes('STANDALONE_QUESTION')), 'a follow-up is rewritten');
+  });
+
+  it('answers the clarified question when the user corrects themselves', async () => {
+    const t = (await request(app).post('/api/auth/login').send({ email: 'turns@example.com', password: 'password123' })).body.token;
+    const H = { authorization: `Bearer ${t}` };
+    const conv = (await request(app).post('/api/conversations').set(H)).body.conversation.id;
+    await request(app).post(`/api/conversations/${conv}/messages`).set(H).send({ content: 'What number is written in the policy?' });
+    llm.calls = [];
+    llm.rewriteTo = 'How many days do customers have to request a refund?';
+    const done = parseSse(
+      (await request(app).post(`/api/conversations/${conv}/messages`).set(H).send({ content: 'I meant the refund window' })).text,
+    ).find((e) => e.event === 'done')!.data;
+    llm.rewriteTo = null;
+    const answerCall = llm.calls.find((c) => !c.system.includes('STANDALONE_QUESTION'))!;
+    const prompt = answerCall.messages[0]!.content;
+    assert.match(prompt, /<question>How many days do customers have to request a refund\?<\/question>/, 'the clarified question is the question');
+    assert.match(prompt, /<user_wording>I meant the refund window<\/user_wording>/);
+    assert.match(done.content, /14 days/);
   });
 });

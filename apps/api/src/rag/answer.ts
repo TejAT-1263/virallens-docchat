@@ -94,7 +94,9 @@ export async function answerQuestion(userId: string, opts: AnswerOptions): Promi
   // 4. Grounded generation.
   opts.onStatus?.('Writing answer…');
   const sources = fitToBudget(r.chunks, config.MAX_CONTEXT_CHARS);
-  const prompt = buildPrompt(opts.question, searchQuery, sources);
+  // A rewritten question carries the user's real intent ("I meant the phone number" ->
+  // "What is the phone number?"), so it becomes THE question; the user's own words go alongside.
+  const prompt = searchQuery !== opts.question ? buildPrompt(searchQuery, opts.question, sources, true) : buildPrompt(opts.question, opts.question, sources);
   let raw = '';
   let buffered = '';
   let decided = false;
@@ -130,7 +132,8 @@ export async function answerQuestion(userId: string, opts: AnswerOptions): Promi
   return verify(text, sources, opts.question, warnings);
 }
 
-const FOLLOW_UP_START = /^(and|also|but|so|then|what about|how about|and what about|same for|ok|okay)\b/i;
+const FOLLOW_UP_START =
+  /^(and|also|but|so|then|what about|how about|and what about|same for|ok|okay|no|nope|not that|actually|i meant|i mean|i asked|i said|i('m| am) (talking|asking) about|i was asking)\b/i;
 const BACK_REFERENCE =
   /\b(it|its|it's|they|them|their|that|this|these|those|he|she|him|her|there|the same|the other|the former|the latter|(the )?(first|second|third|last|previous|above) (one|plan|option|item|point|clause|row|document))\b/i;
 
@@ -161,7 +164,7 @@ function notFound(content: string, warnings: string[]): AnswerResult {
   return { content, status: 'not_found', citations: [], warnings, documentIds: [] };
 }
 
-export function buildPrompt(question: string, searchQuery: string, sources: RetrievedChunk[]): string {
+export function buildPrompt(question: string, searchQuery: string, sources: RetrievedChunk[], rewritten = false): string {
   const blocks = sources
     .map((s, i) => {
       const pages = s.pageStart ? (s.pageEnd && s.pageEnd !== s.pageStart ? `${s.pageStart}-${s.pageEnd}` : `${s.pageStart}`) : 'n/a';
@@ -170,7 +173,12 @@ export function buildPrompt(question: string, searchQuery: string, sources: Retr
       return `<source id="${i + 1}" document="${escapeAttr(s.title)}" version="${s.version}" pages="${pages}"${s.heading ? ` section="${escapeAttr(s.heading)}"` : ''} type="${s.kind}">\n${body}\n</source>`;
     })
     .join('\n');
-  const interpreted = searchQuery !== question ? `\n<interpreted_question>${searchQuery}</interpreted_question>` : '';
+  const interpreted =
+    searchQuery === question
+      ? ''
+      : rewritten
+        ? `\n<user_wording>${searchQuery}</user_wording>`
+        : `\n<interpreted_question>${searchQuery}</interpreted_question>`;
   return `<sources>\n${blocks}\n</sources>\n\n<question>${question}</question>${interpreted}\n\nAnswer the question using only the sources above, citing them like [1].`;
 }
 
