@@ -56,6 +56,14 @@ describe('answer verification', () => {
     assert.equal(verify('Yes, it costs $249 [1].', [src('It costs $199.')], 'Does it cost $249?', []).status, 'unverified');
   });
 
+  it('accepts a figure the source writes in words ("fourteen" supports 14), but not a different one', () => {
+    const doc = 'The retail analytics product signed fourteen new enterprise clients and hired twenty-five engineers.';
+    assert.equal(verify('It signed 14 new enterprise clients [1].', [src(doc)], 'how many clients?', []).status, 'ok');
+    assert.equal(verify('It hired 25 engineers [1].', [src(doc)], 'how many hires?', []).status, 'ok');
+    assert.equal(verify('It signed 15 new enterprise clients [1].', [src(doc)], 'how many clients?', []).status, 'unverified');
+    assert.equal(verify('It hired 20 engineers [1].', [src(doc)], 'how many hires?', []).status, 'unverified');
+  });
+
   it('matches whole numbers only ($19 is not in "$199")', () => {
     assert.equal(verify('It costs $19 [1].', [src('It costs $199.')], 'price?', []).status, 'unverified');
     assert.equal(verify('Revenue was 1250000 [1].', [src('Revenue 1,250,000')], 'revenue?', []).status, 'ok');

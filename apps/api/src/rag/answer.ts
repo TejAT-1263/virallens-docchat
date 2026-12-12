@@ -268,7 +268,7 @@ export function verify(text: string, sources: RetrievedChunk[], _question: strin
 
   const unmatched = new Set<string>();
   const citesIn = (s: string) => [...s.matchAll(CITE_RE)].map((m) => Number(m[1])).filter((n) => n >= 1 && n <= sources.length);
-  const sourceNums = sources.map((src) => normNumbers(src.content));
+  const sourceNums = sources.map((src) => normNumbers(withDigitsForWords(src.content)));
   let repaired = 0;
   if (used.size > 0) {
     const lines = content.split('\n');
@@ -389,6 +389,23 @@ const firstSentences = (s: string, n: number) => s.split(/(?<=[.!?])\s+/).slice(
 
 /** "1,250,000" -> "1250000" so formatting differences in thousands separators don't matter. */
 const normNumbers = (s: string) => s.replace(/(\d),(?=\d)/g, '$1');
+
+const UNITS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve',
+  'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
+const TENS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+const NUMBER_WORD_RE = new RegExp(`\\b(?:(${TENS.slice(2).join('|')})(?:[\\s-](${UNITS.slice(1, 10).join('|')}))?|(${UNITS.join('|')}))\\b`, 'gi');
+
+/**
+ * Sources sometimes write small numbers in words ("fourteen new clients"). For the figure check
+ * only, put the digits next to the words so an answer saying "14" is recognised as supported.
+ * 0-99 only; anything else still has to appear as written.
+ */
+export function withDigitsForWords(s: string): string {
+  return s.replace(NUMBER_WORD_RE, (m, tens?: string, unit?: string, single?: string) => {
+    const n = single ? UNITS.indexOf(single.toLowerCase()) : TENS.indexOf(tens!.toLowerCase()) * 10 + (unit ? UNITS.indexOf(unit.toLowerCase()) : 0);
+    return `${m} (${n})`;
+  });
+}
 
 /** Every number in the text, including single digits and decimals; a trailing % is ignored. */
 function numbersIn(s: string): string[] {
