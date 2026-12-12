@@ -68,8 +68,8 @@ npm run e2e:build && npm run e2e   # Playwright end-to-end test in a real browse
 
 Tests create and reset a `docchat_test` database (`TEST_DATABASE_URL` to override); the
 end-to-end test uses `docchat_e2e` (`E2E_DATABASE_URL`). Where Playwright can't download its own
-browser, set `CHROME_PATH` to an installed Chrome. CI runs all of this on every push
-(`.github/workflows/ci.yml`).
+browser, set `CHROME_PATH` to an installed Chrome. CI runs all of this on every push to `main` and on
+every pull request (`.github/workflows/ci.yml`).
 
 ### Configuration
 
