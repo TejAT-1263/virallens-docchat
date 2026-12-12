@@ -82,3 +82,28 @@ test('upload, ask with citations, version, isolate, delete', async ({ page, brow
 
   expect(external, 'requests to third-party hosts').toEqual([]);
 });
+
+test('personal key selection is reversible and limited to this tab', async ({ page }) => {
+  await signUp(page, `settings-${run}@example.com`);
+  const settings = page.getByRole('button', { name: /AI settings/ });
+  await page.getByRole('button', { name: 'Add an API key' }).click();
+  const field = page.getByLabel(/API key$/, { exact: false }).and(page.locator('input'));
+  await expect(field).toHaveAttribute('type', 'password');
+  await field.fill('sample-personal-key');
+  await page.getByLabel('Answer provider').selectOption('gemini');
+  await expect(field).toHaveValue('');
+  await field.fill('sample-gemini-key');
+  await page.getByRole('button', { name: 'Use in this tab' }).click();
+  await expect(settings).toContainText('Google Gemini');
+  expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain('sample-gemini-key');
+  await settings.click();
+  await page.getByRole('button', { name: 'Clear key' }).click();
+  await expect(settings).toContainText('Extractive demo');
+  await settings.click();
+  await page.getByLabel('Answer provider').selectOption('anthropic');
+  await field.fill('sample-claude-key');
+  await page.getByRole('button', { name: 'Use in this tab' }).click();
+  await expect(settings).toContainText('Anthropic Claude');
+  await page.reload();
+  await expect(settings).toContainText('Extractive demo');
+});

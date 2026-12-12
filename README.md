@@ -3,8 +3,8 @@
 [![CI](https://github.com/TejAT-1263/virallens-docchat/actions/workflows/ci.yml/badge.svg)](https://github.com/TejAT-1263/virallens-docchat/actions/workflows/ci.yml)
 
 Sign up, upload your documents (PDF, Word, text, Markdown, CSV) and ask questions in plain language.
-Every answer cites the exact passages it came from. If the answer is not in your documents, it tells
-you so instead of guessing.
+Open citations to check the supporting passages. DocChat can decline questions with too little evidence
+and flags answers with missing citations or unsupported figures.
 
 Built from scratch with retrieval-augmented generation: TypeScript throughout, Next.js + Tailwind
 frontend, Express API, Postgres + pgvector.
@@ -13,40 +13,101 @@ frontend, Express API, Postgres + pgvector.
 
 ## Run it
 
-### One command (Docker)
+### One command with Docker Compose
+
+From the repository root with Docker Compose v2.24 or later, run
 
 ```bash
-cp .env.example .env        # add ONE provider key (OpenAI, Gemini, or Anthropic + an embedding provider)
-docker compose up --build   # → http://localhost:3000
+docker compose up --build
 ```
 
-With no key at all the app still starts in **demo mode**: answers are plain extracts of the best
-matching passages (no LLM), clearly labelled in the UI. Useful to check the flow; use a real key to evaluate answer quality.
+Open [localhost:3000](http://localhost:3000), create an account and upload a file. Wait for the
+green version badge before asking a question. No `.env` file is required. Without a provider,
+DocChat shows matching passages in **extractive demo mode**. The [sample files](demo/) include
+two versions of a refund policy. Ask “What is the refund window for the Monthly plan?” before
+and after replacing the first version.
 
-**Fully local / offline (Ollama):**
+### Add an API key in the app
+
+After signing in, open **AI settings** in the sidebar. In demo mode you can also click
+**Add an API key** at the top. Choose OpenAI, Google Gemini or Anthropic Claude, check that
+your account has access to the model ID, paste your provider key and select **Use in this tab**.
+Ask a question to test it. Change the model ID if your provider requires a different one.
+
+- The personal key is kept in page memory. **Clear key**, sign out or refresh to return to
+  the server default. Selecting a different provider clears the input so a key cannot carry over.
+- The browser sends the key to the DocChat API with each question. The API uses it for that
+  request only, with the selected provider's official endpoint. The app does not save personal
+  keys in the database, local storage or session storage. Use a trusted server over HTTPS or localhost.
+- The provider receives your question, relevant excerpts and, for follow-ups, recent chat context.
+  Provider charges may apply. Personal keys affect answers and question rewriting only.
+  Upload review and search embeddings keep their server settings. A default installation still
+  uses local hashed search vectors. Switching personal keys requires no reindexing.
+
+### Local Ollama
+
+For local generation **and** embedding search, use one of the following setups before uploading.
+This is the configuration used in the video. Leave personal keys cleared and any cloud fallback unset.
+
+#### Run Ollama on your Mac
+
+1. Install and start [Ollama](https://ollama.com/download/mac). If it is already running, skip
+   `ollama serve`. Otherwise run that command in a separate terminal.
+2. Download the two models and verify they appear in the list.
+
+   ```bash
+   ollama pull llama3.2:3b
+   ollama pull nomic-embed-text
+   ollama list
+   ```
+
+3. In the repository root, create or edit `.env`. Keep any other settings you need.
+
+   ```dotenv
+   LLM_PROVIDER=ollama
+   EMBEDDING_PROVIDER=ollama
+   OLLAMA_URL=http://host.docker.internal:11434
+   OLLAMA_CHAT_MODEL=llama3.2:3b
+   OLLAMA_EMBEDDING_MODEL=nomic-embed-text
+   ```
+
+4. Run `docker compose up -d --build`. Verify that the API container can reach both models.
+
+   ```bash
+   docker compose exec api node -e 'fetch(process.env.OLLAMA_URL+"/api/tags").then(r=>r.json()).then(r=>console.log(r.models.map(m=>m.name)))'
+   docker compose logs --tail 10 api
+   ```
+
+   Look for both model names and `llm=ollama embeddings=ollama`. If the host is unreachable
+   from Docker, use the container setup below. If running the API directly on the Mac instead,
+   use `OLLAMA_URL=http://localhost:11434`.
+
+#### Run Ollama inside Docker
+
+Use the same four provider and model settings as above, but set
+`OLLAMA_URL=http://ollama:11434` in `.env`. Stop any host process using port 11434 first.
+Wait for both downloads to finish before starting the app.
 
 ```bash
-# in .env: LLM_PROVIDER=ollama  EMBEDDING_PROVIDER=ollama
-docker compose --profile ollama up --build
-docker compose exec ollama ollama pull llama3.1:8b
+docker compose --profile ollama up -d ollama
+docker compose exec ollama ollama pull llama3.2:3b
 docker compose exec ollama ollama pull nomic-embed-text
+docker compose exec ollama ollama list
+docker compose --profile ollama up -d --build
 ```
 
-On a Mac, Ollama inside Docker cannot use the GPU, so it is much faster to run Ollama natively
-(`brew install ollama && brew services start ollama`) and set
-`OLLAMA_URL=http://host.docker.internal:11434` in `.env`. On an 8 GB machine use
-`OLLAMA_CHAT_MODEL=llama3.2:3b` (about 2 GB). I measured it on an 8 GB M1 MacBook Air at
-roughly 25–30 tokens per second for short answers; long prompts take 15–35 seconds. On 8 GB, also
-run `launchctl setenv OLLAMA_NUM_PARALLEL 1 && brew services restart ollama` (one request at a
-time, which is all this app sends) and close memory-heavy apps; with a browser full of tabs open
-the Mac swapped heavily and answers slowed from about 5 to 70 seconds.
+If you changed the **server embedding model** after uploading, reindex your existing documents
+once with `docker compose exec api node dist/ingest/reindex-cli.js`. This sends stored chunk
+text to the configured embedding provider. You do not need to upload the files again.
 
-### Providers
+### Server-wide providers
+
+To configure shared defaults, copy `.env.example` to `.env` if needed and edit it locally. Keep keys out of Git.
 
 | Setting in `.env` | Answers | Embeddings |
 | --- | --- | --- |
 | `OPENAI_API_KEY` | OpenAI (`gpt-4.1-mini`) | OpenAI (`text-embedding-3-small`, 768-d) |
-| `GEMINI_API_KEY` | Gemini (`gemini-2.5-flash`) | Gemini (`gemini-embedding-001`, 768-d) |
+| `GEMINI_API_KEY` | Gemini (`gemini-3.5-flash-lite`) | Gemini (`gemini-embedding-001`, 768-d) |
 | `ANTHROPIC_API_KEY` + `LLM_PROVIDER=anthropic` + an embedding key | Claude (`claude-sonnet-5-5`) | OpenAI / Gemini / Ollama (Anthropic has no embeddings API) |
 | `LLM_PROVIDER=ollama`, `EMBEDDING_PROVIDER=ollama` | `llama3.1:8b` | `nomic-embed-text` |
 
@@ -56,7 +117,7 @@ provider after uploading, run `npm run reindex -w apps/api`: chunk text is store
 
 ### Local development (without Docker)
 
-Needs Node 20+ and Postgres 16 with the `pgvector` extension.
+Needs Node 22.13+ and Postgres 16 with the `pgvector` extension.
 
 ```bash
 npm install
@@ -315,7 +376,7 @@ model may answer in English; Latin-1 text files are rejected; a 500-page PDF pea
 
 ## Tests
 
-`npm test` runs 59 tests against a real Postgres with offline providers, and `npm run e2e` drives
+`npm test` runs 62 tests against a real Postgres with offline providers, and `npm run e2e` drives
 a real browser through the whole journey. CI runs both on every push to `main` and on every pull request. Covered:
 
 - cross-user isolation through the API **and** directly at the database (RLS blocks reads with no

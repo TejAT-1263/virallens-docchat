@@ -19,7 +19,7 @@ export class GeminiLlm implements LlmProvider {
           role: m.role === 'assistant' ? 'model' : 'user',
           parts: [{ text: m.content }],
         })),
-        generationConfig: { temperature: req.temperature ?? 0, maxOutputTokens: req.maxTokens ?? 1200 },
+        generationConfig: { maxOutputTokens: req.maxTokens ?? 1200 },
       },
       { 'x-goog-api-key': this.apiKey },
       req.signal,

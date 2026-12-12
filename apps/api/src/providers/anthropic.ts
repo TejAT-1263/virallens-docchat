@@ -16,7 +16,6 @@ export class AnthropicLlm implements LlmProvider {
         model: this.model,
         stream: true,
         max_tokens: req.maxTokens ?? 1200,
-        temperature: req.temperature ?? 0,
         system: req.system,
         messages: req.messages,
       },

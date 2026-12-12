@@ -2,7 +2,7 @@ import { config } from '../config.js';
 import { withUser } from '../db/pool.js';
 import { escapeAttr } from '../ingest/review.js';
 import { getLlm } from '../providers/index.js';
-import type { ChatMessage } from '../providers/types.js';
+import type { ChatMessage, LlmProvider } from '../providers/types.js';
 import { ANSWER_SYSTEM, NOT_FOUND_MARKER, STANDALONE_SYSTEM } from './prompts.js';
 import { retrieve, type RetrievedChunk } from './retrieve.js';
 
@@ -31,6 +31,7 @@ export interface AnswerResult {
 }
 
 export interface AnswerOptions {
+  llm?: LlmProvider;
   question: string;
   history: ChatMessage[];
   documentIds: string[] | null;
@@ -40,7 +41,7 @@ export interface AnswerOptions {
 }
 
 export async function answerQuestion(userId: string, opts: AnswerOptions): Promise<AnswerResult> {
-  const llm = getLlm();
+  const llm = opts.llm ?? getLlm();
 
   // 1. Make follow-ups ("what about the second plan?") searchable on their own.
   // Only for questions that actually lean on the conversation: rewriting a

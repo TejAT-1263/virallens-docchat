@@ -1,3 +1,4 @@
+import { chatModels } from './providers/personal.js';
 import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
@@ -32,6 +33,7 @@ export function createApp() {
   app.get('/api/config', (_req, res) => {
     res.json({
       llm: { provider: getLlm().name, model: getLlm().model },
+      chatModels,
       embeddings: getEmbedder().id,
       demoMode: config.llmProvider === 'mock',
       maxUploadMb: config.MAX_UPLOAD_MB,

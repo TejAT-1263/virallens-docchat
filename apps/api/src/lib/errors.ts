@@ -33,6 +33,12 @@ export function errorHandler(err: unknown, _req: Request, res: Response, _next: 
     res.status(404).json({ error: 'Not found.' });
     return;
   }
-  console.error(err);
+  // Body parser failures may carry the raw request, including personal keys.
+  const type = (err as { type?: string })?.type;
+  if (type === 'entity.parse.failed' || type === 'entity.too.large') {
+    res.status(type === 'entity.too.large' ? 413 : 400).json({ error: 'Invalid request body.' });
+    return;
+  }
+  console.error('[api] request failed', err instanceof Error ? err.name : 'unknown');
   res.status(500).json({ error: 'Something went wrong on our side.' });
 }

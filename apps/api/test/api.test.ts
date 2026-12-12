@@ -272,3 +272,27 @@ describe('deletion: gone means gone', () => {
     assert.equal(Number(n), 0);
   });
 });
+
+describe('personal chat settings', () => {
+  it('uses the supplied key for one chat turn without storing it or changing the default', async t => {
+    const token = await signup('private-answer@example.com');
+    await upload(token, Buffer.from('Gold membership costs 199 dollars per month.'), 'fees.txt').expect(202);
+    await drain();
+    const id = (await request(app).post('/api/conversations').set('authorization', 'Bearer ' + token)).body.conversation.id;
+    const key = 'fixture-private-key';
+    const call = t.mock.method(globalThis, 'fetch', async (_target: string, init: RequestInit) => {
+      assert.equal(new Headers(init.headers).get('authorization'), 'Bearer ' + key);
+      return new Response('data: {"choices":[{"delta":{"content":"The monthly cost is 199 dollars [1]."}}]}\n\n');
+    });
+    const response = await request(app).post('/api/conversations/' + id + '/messages')
+      .set('authorization', 'Bearer ' + token)
+      .send({ content: 'What does Gold membership cost?', personal: { provider: 'openai', model: 'sample', apiKey: key } })
+      .expect(200);
+    assert.match(response.text, /The monthly cost is 199 dollars/);
+    assert.ok(!response.text.includes(key));
+    const saved = await request(app).get('/api/conversations/' + id).set('authorization', 'Bearer ' + token);
+    assert.ok(!saved.text.includes(key));
+    await ask(token, 'What does Gold membership cost?', id);
+    assert.equal(call.mock.callCount(), 1);
+  });
+});
