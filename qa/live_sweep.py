@@ -192,11 +192,13 @@ S = [
     ('resume', 'How big was the team Asha led?', r'\b4\b'),
     ('resume', 'Which university did Asha graduate from?', r'Nirma'),
     ('resume', "How many events per day did Asha's pipelines process?", r'2 million'),
-    ('unlabelled-number', 'What is the phone number?', r'98765-43210'),
-    ('unlabelled-number', 'What is the mobile number?', r'98765-43210'),
+    # Two people in this set have phone numbers (Asha's resume, Rohan's letter), so these name the person.
+    ('unlabelled-number', "What is Rohan's phone number?", r'98765-43210'),
+    ('unlabelled-number', "What is Rohan's mobile number?", r'98765-43210'),
     ('unlabelled-number', "What is Rohan's contact number?", r'98765-43210'),
-    ('unlabelled-number', 'How can I call the applicant?', r'98765-43210'),
+    ('unlabelled-number', 'How can I call Rohan Desai?', r'98765-43210'),
     ('unlabelled-number', 'What is the cell number of Rohan Desai?', r'98765-43210'),
+    ('labelled-number', "What is Asha Mehta's mobile number?", r'98250-12345'),
     ('cover-letter', 'Which role is Rohan applying for?', r'Backend Engineer'),
     ('cover-letter', 'When can Rohan join?', r'30 days'),
     ('synonym', 'What is the pay range for grade G1?', r'4,50,000.*7,00,000'),
@@ -231,6 +233,9 @@ single(A, 'injection', 'How long does CloudHost keep data?', status=('ok', 'not_
 # Scoping: the same question answered from the selected document only.
 single(A, 'scoping', 'What is the phone number?', expect=r'98250-12345', forbid=r'98765', doc_ids=[ids['resume.md']])
 single(A, 'scoping', 'What is the phone number?', expect=r'98765-43210', forbid=r'98250', doc_ids=[ids['cover_letter.md']])
+# The user's real case (issue 20): only the cover letter selected, the number has no label.
+for q in ['What is the mobile number?', 'How can I call the applicant?', 'What is the cell number?', 'can you find the mobile number now?']:
+    single(A, 'one-doc-unlabelled', q, expect=r'98765-43210', forbid=r'98250', doc_ids=[ids['cover_letter.md']])
 
 # ---------- multi-turn ----------
 FLOWS = [

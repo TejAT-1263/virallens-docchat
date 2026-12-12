@@ -67,6 +67,10 @@ export async function answerQuestion(userId: string, opts: AnswerOptions): Promi
     }
   }
 
+  // A small model may not link "mobile number" to an unlabelled or "Phone:" number even when
+  // told to (issue 20), so name the fact the way documents usually do, for search and answer.
+  searchQuery = withSynonyms(searchQuery);
+
   // 2. Retrieve from current versions only.
   opts.onStatus?.('Searching your documents…');
   // Short user-scoped transaction; the slow LLM call below holds no DB connection.
@@ -204,6 +208,18 @@ export function buildPrompt(question: string, searchQuery: string, sources: Retr
 
 const CITE_RE = /\[(\d{1,2})\](?!\()/g;
 
+const PHONE_WORDS_RE = /\b(?:mobile|cell|cellphone|contact|whatsapp)\s+(?:phone\s+)?(?:number|no\.?|#)/i;
+const CALL_RE = /\bhow\s+(?:can|do|could|should)\s+(?:i|we|you)\s+(?:call|phone|ring)\b/i;
+
+/** Adds "phone number" to questions that ask for one in other words. Everything else is unchanged. */
+export function withSynonyms(question: string): string {
+  if (/\bphone\s+(?:number|no)/i.test(question)) return question;
+  const m = PHONE_WORDS_RE.exec(question);
+  if (m) return question.slice(0, m.index + m[0].length) + ' (phone number)' + question.slice(m.index + m[0].length);
+  if (CALL_RE.test(question)) return `${question} (phone number)`;
+  return question;
+}
+
 /**
  * Rewrites the citation styles models actually produce into the one the app
  * understands: "[1, 2]", "[1,2]", "[1 and 2]" -> "[1][2]"; "[1-3]" -> "[1][2][3]";
@@ -211,6 +227,7 @@ const CITE_RE = /\[(\d{1,2})\](?!\()/g;
  */
 export function normalizeCitations(text: string): string {
   return text
+    .replace(/\[\s*[A-Za-z]\s?(\d{1,2})\s*\]/g, '[$1]') // [R1], [S2]
     .replace(/[([【]\s*(?:source|src|ref)\s*#?\s*(\d{1,2})\s*[)\]】]/gi, '[$1]')
     .replace(/【(\d{1,2})】/g, '[$1]')
     .replace(/\[\s*(\d{1,2}(?:\s*(?:,|and|&|-|–)\s*\d{1,2})+)\s*\](?!\()/g, (_m, inner: string) => {

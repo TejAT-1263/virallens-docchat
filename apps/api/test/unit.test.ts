@@ -4,7 +4,7 @@ import './helpers.js';
 import { chunkBlocks } from '../src/ingest/chunk.js';
 import { parseCsv, detectKind } from '../src/ingest/parse.js';
 import { isPlausibleAiInstruction, scanForInjection } from '../src/ingest/review.js';
-import { buildPrompt, fitToBudget, normalizeCitations, repetitionCutPoint, verify } from '../src/rag/answer.js';
+import { buildPrompt, fitToBudget, normalizeCitations, repetitionCutPoint, verify, withSynonyms } from '../src/rag/answer.js';
 import type { RetrievedChunk } from '../src/rag/retrieve.js';
 import { keywordTerms } from '../src/rag/retrieve.js';
 import { ANSWER_SYSTEM, NOT_FOUND_MARKER } from '../src/rag/prompts.js';
@@ -71,6 +71,8 @@ describe('answer verification', () => {
 
   it('understands the citation styles models actually write', () => {
     assert.equal(normalizeCitations('A [1, 2]. B [3-4]. C (Source 5). D 【6】.'), 'A [1][2]. B [3][4]. C [5]. D [6].');
+    assert.equal(normalizeCitations('[R1] Rohan’s number is +91 98765-43210 [1].'), '[1] Rohan’s number is +91 98765-43210 [1].');
+    assert.equal(normalizeCitations('See [S2].'), 'See [2].');
     const r = verify('Gold is $199 and the penalty is 2% [1, 2].', [src('Gold costs $199.'), src('Penalty is 2% per day.')], 'x', []);
     assert.equal(r.status, 'ok');
     assert.equal(r.citations.length, 2);
@@ -189,5 +191,18 @@ describe('answer rules', () => {
     assert.match(ANSWER_SYSTEM, new RegExp(`reply with exactly "${NOT_FOUND_MARKER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
     assert.match(ANSWER_SYSTEM, /mobile, cell or contact number means phone number/);
     assert.match(ANSWER_SYSTEM, /If the source does not state the fact in any wording, follow rule 4/);
+  });
+});
+
+describe('question synonyms', () => {
+  // A 3B model refused "mobile number" for a number it found for "phone number" (README issue 20).
+  it('adds "phone number" to mobile/cell/contact-number questions and call questions, and nothing else', () => {
+    assert.equal(withSynonyms('What is the mobile number?'), 'What is the mobile number (phone number)?');
+    assert.equal(withSynonyms("What is Rohan's cell no.?"), "What is Rohan's cell no. (phone number)?");
+    assert.equal(withSynonyms('Whats the contact number of the applicant'), 'Whats the contact number (phone number) of the applicant');
+    assert.equal(withSynonyms('How can I call the applicant?'), 'How can I call the applicant? (phone number)');
+    assert.equal(withSynonyms('What is the phone number?'), 'What is the phone number?');
+    assert.equal(withSynonyms('Does the mobile app support offline mode?'), 'Does the mobile app support offline mode?');
+    assert.equal(withSynonyms('What is the order number?'), 'What is the order number?');
   });
 });
