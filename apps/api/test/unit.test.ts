@@ -73,6 +73,12 @@ describe('answer verification', () => {
     assert.equal(normalizeCitations('A [1, 2]. B [3-4]. C (Source 5). D 【6】.'), 'A [1][2]. B [3][4]. C [5]. D [6].');
     assert.equal(normalizeCitations('[R1] Rohan’s number is +91 98765-43210 [1].'), '[1] Rohan’s number is +91 98765-43210 [1].');
     assert.equal(normalizeCitations('See [S2].'), 'See [2].');
+    // Seen live: the whole answer wrapped in brackets.
+    assert.equal(normalizeCitations("[Rohan Desai's phone number is +91 98765-43210 [1].]"), "Rohan Desai's phone number is +91 98765-43210 [1].");
+    assert.equal(normalizeCitations('[Rohan Desai +91 98765-43210 [2]]'), 'Rohan Desai +91 98765-43210 [2]');
+    assert.equal(normalizeCitations('[1] The fee is $5 [1].'), '[1] The fee is $5 [1].');
+    assert.equal(normalizeCitations('[R1] It is +91 98765-43210 [1]'), '[1] It is +91 98765-43210 [1]');
+    assert.equal(normalizeCitations('[2]'), '[2]');
     const r = verify('Gold is $199 and the penalty is 2% [1, 2].', [src('Gold costs $199.'), src('Penalty is 2% per day.')], 'x', []);
     assert.equal(r.status, 'ok');
     assert.equal(r.citations.length, 2);

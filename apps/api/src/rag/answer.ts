@@ -226,6 +226,11 @@ export function withSynonyms(question: string): string {
  * "(Source 1)", "[Source 1]", "【1】" -> "[1]".
  */
 export function normalizeCitations(text: string): string {
+  // A whole answer wrapped in brackets ("[Rohan's number is ... [1].]"), not a citation.
+  // Unwrap only when the inside has no other stray brackets once citations are set aside.
+  const wrapped = /^\s*\[([\s\S]*)\]\s*$/.exec(text);
+  if (wrapped && !/^\s*[A-Za-z]?\s?\d{1,2}\s*$/.test(wrapped[1]!) && !/[[\]]/.test(wrapped[1]!.replace(/\[\s*[A-Za-z]?\s?\d{1,2}\s*\]/g, '')))
+    text = wrapped[1]!.trim();
   return text
     .replace(/\[\s*[A-Za-z]\s?(\d{1,2})\s*\]/g, '[$1]') // [R1], [S2]
     .replace(/[([【]\s*(?:source|src|ref)\s*#?\s*(\d{1,2})\s*[)\]】]/gi, '[$1]')
