@@ -36,7 +36,10 @@ On a Mac, Ollama inside Docker cannot use the GPU, so it is much faster to run O
 (`brew install ollama && brew services start ollama`) and set
 `OLLAMA_URL=http://host.docker.internal:11434` in `.env`. On an 8 GB machine use
 `OLLAMA_CHAT_MODEL=llama3.2:3b` (about 2 GB). I measured it on an 8 GB M1 MacBook Air at
-roughly 25–30 tokens per second for short answers; long prompts take 15–35 seconds.
+roughly 25–30 tokens per second for short answers; long prompts take 15–35 seconds. On 8 GB, also
+run `launchctl setenv OLLAMA_NUM_PARALLEL 1 && brew services restart ollama` (one request at a
+time, which is all this app sends) and close memory-heavy apps; with a browser full of tabs open
+the Mac swapped heavily and answers slowed from about 5 to 70 seconds.
 
 ### Providers
 
@@ -65,8 +68,8 @@ npm run e2e:build && npm run e2e   # Playwright end-to-end test in a real browse
 
 Tests create and reset a `docchat_test` database (`TEST_DATABASE_URL` to override); the
 end-to-end test uses `docchat_e2e` (`E2E_DATABASE_URL`). Where Playwright can't download its own
-browser, set `CHROME_PATH` to an installed Chrome. CI runs all of this on every push
-(`.github/workflows/ci.yml`).
+browser, set `CHROME_PATH` to an installed Chrome. CI runs all of this on every push to `main` and on
+every pull request (`.github/workflows/ci.yml`).
 
 ### Configuration
 
@@ -287,8 +290,12 @@ Privacy held in every case. Everything below was found that way; each fix has a 
 | 17 | "what about maternity?" after a sick-leave question was rewritten as a question about both | **Fixed**: the rewriting prompt says the new item replaces the old one, with examples |
 | 18 | A 3B model sometimes repeated the same phrase until the timeout (88 s for "address of the Pune office") | **Fixed**: a repetition guard stops the stream and keeps the answer up to the loop, with a warning; it also handles streams that stop mid-word (`conversation.test.ts`) |
 | 19 | After the loop guard stopped reading, the app released the stream but never closed the connection, so Ollama kept generating and the next question waited until the 90 s timeout | **Fixed**: the request is cancelled when a stream is abandoned or aborted (`providers.test.ts`, against a real streaming server that records the hang-up) |
+| 20 | A phone number written without a label (a cover letter's sign-off) was found for "phone number" but refused for "mobile number" and "How can I call the applicant?", 3 times out of 3 | **Fixed** in two steps. Answer rule 9 says synonyms name the same fact and a phone-format number beside a name is that person's number (grounding and refusal rules unchanged, pinned by `unit.test.ts`). The live sweep showed the 3B model still refusing "mobile number" with several documents loaded, so `withSynonyms()` now adds "phone number" to such questions before search and answer; stray `[R1]`-style citations are read as `[1]`. The sweep checks the user's one-document case, five phrasings, and fax, landline and email questions that must still be refused |
+| 21 | `GET /api/documents/:id/chunks` answered another user's document ID with 200 and an empty list (row-level security hid the rows, so nothing leaked) where every other endpoint says 404 | **Fixed**: 404, like the rest (`api.test.ts`, fails without the fix) |
+| 22 | A correct answer ("14 new enterprise clients [1]") was marked unverified because the source writes "fourteen" | **Fixed**: for the figure check, number words 0–99 in a source count as digits; a different number is still flagged (`unit.test.ts`) |
+| 23 | Demo rehearsal: asked for the G4 maximum salary (a blank cell), the 3B model answered "Rs 20,00,000", the G4 minimum, 2 times out of 2. The figure check passed it because that number is in the passage | **Fixed**: blank table cells are written as `(blank)` instead of an empty gap between pipes; afterwards 3 of 3 rehearsals said the cell is blank. The lesson: the figure check catches invented numbers, not misread ones, so the input has to be unambiguous (`parsing.test.ts`, fails without the fix) |
 
-**Real-model QA sweep.** A script on an 8 GB M1 runs 80 checks against the Docker build with
+**Real-model QA sweep.** `qa/live_sweep.py` (in the repo, standard-library Python) runs the checks against the Docker build with
 `llama3.2:3b` and `nomic-embed-text`: seven realistic documents (PDF handbook with tables across
 pages, invoice with Indian number formats, DOCX contract, CSV, Markdown resume, two-column
 newsletter, a vendor file with a hidden prompt injection), single questions, refusals, multi-turn
@@ -296,8 +303,11 @@ corrections, versioning, deletion and cross-user isolation. Results by run: 73, 
 **80/80** (average answer 4.0 s). Two early "failures" were mistakes in my expectations, not the app,
 and were corrected openly. A browser test (Chrome, 14 checks: upload, Details and extracted text,
 cited answer, Source view, follow-up, refusal, injection badge, delete redaction, no console errors,
-no third-party requests) passes. These runs are evidence for these documents and this model, not
-a guarantee for every document.
+no third-party requests) passes. The sweep was later rebuilt into `qa/` with about 110 checks (a
+cover letter with an unlabelled phone number, synonym and over-reach questions, scoping to one
+document, more refusals); it found issues 20–23 (23 during the demo rehearsal, `demo/rehearse.py`). Run it with `python3 qa/live_sweep.py` after
+`docker compose up`. These runs are evidence for these documents and this model, not a guarantee
+for every document.
 
 Still open, by choice or for later: correct arithmetic and "1.5M"-style figures are flagged as
 "verify" (safe direction); Hindi and other non-Latin words are ignored by keyword search and the
@@ -305,8 +315,8 @@ model may answer in English; Latin-1 text files are rejected; a 500-page PDF pea
 
 ## Tests
 
-`npm test` runs 56 tests against a real Postgres with offline providers, and `npm run e2e` drives
-a real browser through the whole journey. CI runs both on every push. Covered:
+`npm test` runs 59 tests against a real Postgres with offline providers, and `npm run e2e` drives
+a real browser through the whole journey. CI runs both on every push to `main` and on every pull request. Covered:
 
 - cross-user isolation through the API **and** directly at the database (RLS blocks reads with no
   `WHERE`, rejects writes for another user, and returns nothing without a user context)
@@ -398,6 +408,8 @@ apps/web/
   components/Workspace.tsx     chat, conversations, source viewer
   components/DocumentsPanel.tsx upload, versions, warnings, extracted text, delete
 samples/                       two versions of a policy PDF with a table
+demo/                          the demo video's files + rehearse.py (runs the video's scenes)
+qa/                            live_sweep.py: ~110 checks against a real model, with its documents
 docs/AI_PROMPTS.md             the prompts I used to build and attack the project
 e2e/                           Playwright end-to-end test
 .github/workflows/ci.yml       CI: type-check, API tests, build, end-to-end

@@ -129,8 +129,7 @@ describe('privacy: one user can never reach another user’s data', () => {
     const list = await request(app).get('/api/documents').set('authorization', `Bearer ${bob}`).expect(200);
     assert.equal(list.body.documents.length, 0);
     await request(app).get(`/api/documents/${docId}`).set('authorization', `Bearer ${bob}`).expect(404);
-    const chunks = await request(app).get(`/api/documents/${docId}/chunks`).set('authorization', `Bearer ${bob}`).expect(200);
-    assert.equal(chunks.body.chunks.length, 0);
+    await request(app).get(`/api/documents/${docId}/chunks`).set('authorization', `Bearer ${bob}`).expect(404);
     await request(app).delete(`/api/documents/${docId}`).set('authorization', `Bearer ${bob}`).expect(404);
     await upload(bob, Buffer.from('hijack'), 'x.txt', { documentId: docId }).expect(404);
 

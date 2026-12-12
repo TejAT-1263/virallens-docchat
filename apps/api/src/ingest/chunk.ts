@@ -65,8 +65,14 @@ function chunkTable(rows: string[][], caption: string | undefined, page: number 
   // A loop, not Math.max(...rows): spreading 200k rows overflows the call stack.
   let width = 0;
   for (const r of rows) width = Math.max(width, r.length);
-  const fmt = (r: string[]) => '| ' + Array.from({ length: width }, (_, i) => (r[i] ?? '').replace(/\|/g, '/')).join(' | ') + ' |';
-  const header = fmt(rows[0]!);
+  // Body cells that are blank are written out as "(blank)": with "| 20,00,000 |  | 90 days |" a
+  // small model read the neighbouring value as the missing one.
+  const cell = (v: string | undefined, isHeader: boolean) => {
+    const t = (v ?? '').replace(/\|/g, '/');
+    return !isHeader && !t.trim() ? '(blank)' : t;
+  };
+  const fmt = (r: string[], isHeader = false) => '| ' + Array.from({ length: width }, (_, i) => cell(r[i], isHeader)).join(' | ') + ' |';
+  const header = fmt(rows[0]!, true);
   const sep = '|' + ' --- |'.repeat(width);
   const title = caption ? `Table: ${caption}` : 'Table';
   const preamble = `${title}\n${header}\n${sep}`;

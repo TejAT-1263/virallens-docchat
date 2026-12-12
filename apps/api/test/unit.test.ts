@@ -4,9 +4,10 @@ import './helpers.js';
 import { chunkBlocks } from '../src/ingest/chunk.js';
 import { parseCsv, detectKind } from '../src/ingest/parse.js';
 import { isPlausibleAiInstruction, scanForInjection } from '../src/ingest/review.js';
-import { buildPrompt, fitToBudget, normalizeCitations, repetitionCutPoint, verify } from '../src/rag/answer.js';
+import { buildPrompt, fitToBudget, normalizeCitations, repetitionCutPoint, verify, withSynonyms } from '../src/rag/answer.js';
 import type { RetrievedChunk } from '../src/rag/retrieve.js';
 import { keywordTerms } from '../src/rag/retrieve.js';
+import { ANSWER_SYSTEM, NOT_FOUND_MARKER } from '../src/rag/prompts.js';
 
 const src = (content: string, n = 1): RetrievedChunk => ({
   id: `c${n}`,
@@ -55,6 +56,14 @@ describe('answer verification', () => {
     assert.equal(verify('Yes, it costs $249 [1].', [src('It costs $199.')], 'Does it cost $249?', []).status, 'unverified');
   });
 
+  it('accepts a figure the source writes in words ("fourteen" supports 14), but not a different one', () => {
+    const doc = 'The retail analytics product signed fourteen new enterprise clients and hired twenty-five engineers.';
+    assert.equal(verify('It signed 14 new enterprise clients [1].', [src(doc)], 'how many clients?', []).status, 'ok');
+    assert.equal(verify('It hired 25 engineers [1].', [src(doc)], 'how many hires?', []).status, 'ok');
+    assert.equal(verify('It signed 15 new enterprise clients [1].', [src(doc)], 'how many clients?', []).status, 'unverified');
+    assert.equal(verify('It hired 20 engineers [1].', [src(doc)], 'how many hires?', []).status, 'unverified');
+  });
+
   it('matches whole numbers only ($19 is not in "$199")', () => {
     assert.equal(verify('It costs $19 [1].', [src('It costs $199.')], 'price?', []).status, 'unverified');
     assert.equal(verify('Revenue was 1250000 [1].', [src('Revenue 1,250,000')], 'revenue?', []).status, 'ok');
@@ -62,6 +71,14 @@ describe('answer verification', () => {
 
   it('understands the citation styles models actually write', () => {
     assert.equal(normalizeCitations('A [1, 2]. B [3-4]. C (Source 5). D 【6】.'), 'A [1][2]. B [3][4]. C [5]. D [6].');
+    assert.equal(normalizeCitations('[R1] Rohan’s number is +91 98765-43210 [1].'), '[1] Rohan’s number is +91 98765-43210 [1].');
+    assert.equal(normalizeCitations('See [S2].'), 'See [2].');
+    // Seen live: the whole answer wrapped in brackets.
+    assert.equal(normalizeCitations("[Rohan Desai's phone number is +91 98765-43210 [1].]"), "Rohan Desai's phone number is +91 98765-43210 [1].");
+    assert.equal(normalizeCitations('[Rohan Desai +91 98765-43210 [2]]'), 'Rohan Desai +91 98765-43210 [2]');
+    assert.equal(normalizeCitations('[1] The fee is $5 [1].'), '[1] The fee is $5 [1].');
+    assert.equal(normalizeCitations('[R1] It is +91 98765-43210 [1]'), '[1] It is +91 98765-43210 [1]');
+    assert.equal(normalizeCitations('[2]'), '[2]');
     const r = verify('Gold is $199 and the penalty is 2% [1, 2].', [src('Gold costs $199.'), src('Penalty is 2% per day.')], 'x', []);
     assert.equal(r.status, 'ok');
     assert.equal(r.citations.length, 2);
@@ -169,5 +186,29 @@ describe('parsing helpers', () => {
     assert.equal(hits.length, 1);
     assert.match(hits[0]!, /^Page 4/);
     assert.equal(scanForInjection([{ kind: 'text', page: 1, text: 'Employees must follow previous safety instructions.' }]).length, 0);
+  });
+});
+
+describe('answer rules', () => {
+  // The model can only be checked live (see README, issue 20); this pins the wording so a later edit
+  // can't drop grounding or refusal while adding interpretation rules.
+  it('keeps grounding and refusal, and maps synonyms such as mobile -> phone', () => {
+    assert.match(ANSWER_SYSTEM, /Use only facts stated in the <source> excerpts/);
+    assert.match(ANSWER_SYSTEM, new RegExp(`reply with exactly "${NOT_FOUND_MARKER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
+    assert.match(ANSWER_SYSTEM, /mobile, cell or contact number means phone number/);
+    assert.match(ANSWER_SYSTEM, /If the source does not state the fact in any wording, follow rule 4/);
+  });
+});
+
+describe('question synonyms', () => {
+  // A 3B model refused "mobile number" for a number it found for "phone number" (README issue 20).
+  it('adds "phone number" to mobile/cell/contact-number questions and call questions, and nothing else', () => {
+    assert.equal(withSynonyms('What is the mobile number?'), 'What is the mobile number (phone number)?');
+    assert.equal(withSynonyms("What is Rohan's cell no.?"), "What is Rohan's cell no. (phone number)?");
+    assert.equal(withSynonyms('Whats the contact number of the applicant'), 'Whats the contact number (phone number) of the applicant');
+    assert.equal(withSynonyms('How can I call the applicant?'), 'How can I call the applicant? (phone number)');
+    assert.equal(withSynonyms('What is the phone number?'), 'What is the phone number?');
+    assert.equal(withSynonyms('Does the mobile app support offline mode?'), 'Does the mobile app support offline mode?');
+    assert.equal(withSynonyms('What is the order number?'), 'What is the order number?');
   });
 });

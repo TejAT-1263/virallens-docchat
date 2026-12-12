@@ -27,8 +27,10 @@ describe('PDF table parsing', () => {
       draw(add(), f, [['Plan', 'Price', 'Seats', 'Discount'], ['Basic', '$19', '1', '5%'], ['Silver', '$49', '', '10%'], ['Gold', '', '25', '15%']], 50, 700, 120),
     );
     const table = chunks.find((c) => c.kind === 'table')!.content;
-    assert.match(table, /\| Silver \| \$49 \|  \| 10% \|/);
-    assert.match(table, /\| Gold \|  \| 25 \| 15% \|/);
+    // Blank cells are written out: a small model misread "| 20,00,000 |  | 90 days |" as the
+    // missing value being 20,00,000 (README issue 23).
+    assert.match(table, /\| Silver \| \$49 \| \(blank\) \| 10% \|/);
+    assert.match(table, /\| Gold \| \(blank\) \| 25 \| 15% \|/);
   });
 
   it('places right-aligned numbers in their column', async () => {
