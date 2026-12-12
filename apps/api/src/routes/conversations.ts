@@ -5,6 +5,7 @@ import { requireAuth } from '../lib/auth.js';
 import { questionLimiter } from '../lib/limits.js';
 import { HttpError } from '../lib/errors.js';
 import { answerQuestion, type AnswerResult } from '../rag/answer.js';
+import { personalChat, personalError, personalLlm } from '../providers/personal.js';
 import { REDACTED_TEXT } from './documents.js';
 
 export const conversationsRouter = Router();
@@ -60,6 +61,7 @@ conversationsRouter.delete('/:id', async (req, res) => {
 });
 
 const askBody = z.object({
+  personal: personalChat.optional(),
   content: z.string().trim().min(1, 'Type a question.').max(4000, 'Questions are limited to 4000 characters.'),
   documentIds: z.array(z.uuid()).max(200).nullish(),
 });
@@ -67,7 +69,7 @@ const askBody = z.object({
 /** Ask a question. Streams Server-Sent Events: status, token, done | error. */
 conversationsRouter.post('/:id/messages', questionLimiter, async (req, res) => {
   const id = uuid.parse(req.params.id);
-  const { content, documentIds } = askBody.parse(req.body);
+  const { content, documentIds, personal } = askBody.parse(req.body);
   const userId = req.userId!;
 
   const { history, userMessage } = await withUser(userId, async (db) => {
@@ -109,6 +111,7 @@ conversationsRouter.post('/:id/messages', questionLimiter, async (req, res) => {
   let result: AnswerResult;
   try {
     result = await answerQuestion(userId, {
+      llm: personal ? personalLlm(personal) : undefined,
       question: content,
       history,
       documentIds: documentIds ?? null,
@@ -117,9 +120,9 @@ conversationsRouter.post('/:id/messages', questionLimiter, async (req, res) => {
       signal: abort.signal,
     });
   } catch (err) {
-    console.error('[chat] answer failed', err);
+    console.error('[chat] answer failed', personal?.provider ?? 'server');
     result = {
-      content: 'Sorry — the answer could not be generated because the AI provider returned an error. Please try again.',
+      content: personal ? personalError(err) : 'Sorry — the answer could not be generated because the AI provider returned an error. Please try again.',
       status: 'not_found',
       citations: [],
       warnings: [],

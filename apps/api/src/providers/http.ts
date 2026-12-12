@@ -36,6 +36,7 @@ export async function postJson(
     try {
       const res = await fetch(url, {
         method: 'POST',
+        redirect: 'error',
         headers: { 'content-type': 'application/json', ...headers },
         body: JSON.stringify(body),
         signal: ctrl.signal,

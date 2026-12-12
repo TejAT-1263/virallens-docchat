@@ -113,7 +113,15 @@ export interface Conversation {
   updatedAt: string;
 }
 
+export type Provider = 'openai' | 'gemini' | 'anthropic';
+export interface PersonalChat {
+  provider: Provider;
+  apiKey: string;
+  model: string;
+}
+
 export interface AppConfig {
+  chatModels: Record<Provider, string>;
   llm: { provider: string; model: string };
   embeddings: string;
   demoMode: boolean;
@@ -134,13 +142,15 @@ export async function askStream(
     onError: (e: string) => void;
   },
   signal?: AbortSignal,
+  personal?: PersonalChat,
 ) {
   let res: Response;
   try {
     res = await fetch(`${API_URL}/api/conversations/${conversationId}/messages`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${getToken() ?? ''}` },
-      body: JSON.stringify({ content, documentIds }),
+      redirect: 'error',
+      body: JSON.stringify({ content, documentIds, personal }),
       signal,
     });
   } catch {

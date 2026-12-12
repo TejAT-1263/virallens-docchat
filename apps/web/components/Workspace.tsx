@@ -5,6 +5,7 @@ import {
   Ban,
   FileText,
   Files,
+  Settings2,
   Loader2,
   LogOut,
   MessageSquarePlus,
@@ -23,12 +24,14 @@ import {
   pagesLabel,
   setToken,
   type AppConfig,
+  type PersonalChat,
   type Citation,
   type Conversation,
   type Doc,
   type Message,
 } from '@/lib/api';
 import { AnswerContent, SourceText } from './AnswerContent';
+import { AISettings, names } from './AISettings';
 import { DocumentsPanel } from './DocumentsPanel';
 import { Badge, Button, Modal } from './ui';
 
@@ -36,6 +39,16 @@ export function Workspace() {
   const router = useRouter();
   const [me, setMe] = useState<{ email: string } | null>(null);
   const [config, setConfig] = useState<AppConfig | null>(null);
+  const [personal, setPersonal] = useState<PersonalChat>();
+  const [settings, setSettings] = useState(false);
+  useEffect(() => {
+    const token = getToken();
+    const checkSession = () => {
+      if (getToken() !== token) window.location.reload();
+    };
+    window.addEventListener('storage', checkSession);
+    return () => window.removeEventListener('storage', checkSession);
+  }, []);
   const [docs, setDocs] = useState<Doc[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -105,6 +118,7 @@ export function Workspace() {
   const currentVersionByDoc = useMemo(() => new Map(docs.map((d) => [d.id, d.versions.find((v) => v.id === d.currentVersionId)?.version])), [docs]);
 
   async function logout() {
+    setPersonal(undefined);
     await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
     setToken(null);
     router.replace('/login');
@@ -120,10 +134,12 @@ export function Workspace() {
 
   return (
     <div className="flex h-full flex-col">
-      {config?.demoMode && (
+      {settings && config && <AISettings config={config} active={personal} onClose={() => setSettings(false)}
+        onChange={value => { setPersonal(value); setSettings(false); setShowConvs(false); }} />}
+      {config?.demoMode && !personal && (
         <div className="bg-amber-100 px-4 py-1.5 text-center text-xs text-amber-900">
-          Demo mode: no AI provider key is configured, so answers are simple extracts from your documents. Set an API key in <code>.env</code>{' '}
-          for real answers.
+          Demo mode shows extracts from your documents.{' '}
+          <button className="font-semibold underline" onClick={() => { setShowConvs(false); setSettings(true); }}>Add an API key</button> for AI answers.
         </div>
       )}
       <div className="flex min-h-0 flex-1">
@@ -182,9 +198,13 @@ export function Workspace() {
               {me.email}
             </p>
             {config && (
-              <p className="mt-0.5 truncate text-slate-400" title={`${config.llm.provider} · ${config.llm.model}`}>
-                {config.llm.provider} · {config.llm.model}
-              </p>
+              <button onClick={() => { setShowConvs(false); setSettings(true); }} className="mt-2 flex w-full items-center gap-2 rounded-lg border border-slate-200 p-2 text-left hover:bg-slate-50">
+                <Settings2 size={16} className="shrink-0 text-accent-600" />
+                <span className="min-w-0"><span className="block font-medium">AI settings</span>
+                  <span className="block truncate text-slate-500">{personal ? names[personal.provider] + ' · ' + personal.model :
+                    config.demoMode ? 'Extractive demo' : config.llm.provider + ' · ' + config.llm.model}</span>
+                </span>
+              </button>
             )}
             <div className="mt-2 flex gap-1">
               <Button variant="ghost" className="px-2 text-xs" onClick={() => void logout()}>
@@ -209,6 +229,7 @@ export function Workspace() {
             </button>
           </div>
           <Chat
+            personal={personal}
             conversationId={activeId}
             messages={messages}
             setMessages={setMessages}
@@ -280,6 +301,7 @@ export function Workspace() {
 }
 
 function Chat({
+  personal,
   conversationId,
   messages,
   setMessages,
@@ -291,6 +313,7 @@ function Chat({
   onCite,
   currentVersionByDoc,
 }: {
+  personal?: PersonalChat;
   conversationId: string | null;
   currentVersionByDoc: Map<string, number | undefined>;
   messages: Message[];
@@ -345,7 +368,7 @@ function Chat({
         setError(e);
         setStatus(null);
       },
-    });
+    }, undefined, personal);
     setBusy(false);
     onAnswered();
   }

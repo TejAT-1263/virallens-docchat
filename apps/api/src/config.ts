@@ -24,7 +24,7 @@ const env = z
     ANTHROPIC_MODEL: z.string().default('claude-sonnet-5-5'),
 
     GEMINI_API_KEY: z.string().optional(),
-    GEMINI_CHAT_MODEL: z.string().default('gemini-2.5-flash'),
+    GEMINI_CHAT_MODEL: z.string().default('gemini-3.5-flash-lite'),
     GEMINI_EMBEDDING_MODEL: z.string().default('gemini-embedding-001'),
 
     OLLAMA_URL: z.string().default('http://localhost:11434'),

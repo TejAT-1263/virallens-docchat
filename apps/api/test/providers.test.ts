@@ -122,3 +122,39 @@ describe('cancelling a stream stops the provider', () => {
     assert.ok(await waitFor(() => endlessClosed > before), 'the provider kept generating after the abort');
   });
 });
+
+describe('personal answer keys', () => {
+  it('routes simultaneous keys only to the selected vendor and leaves the shared model alone', async (t) => {
+    const { personalChat, personalLlm } = await import('../src/providers/personal.js');
+    const { getLlm } = await import('../src/providers/index.js');
+    const original = getLlm();
+    const fixtures = [
+      ['openai', 'api.openai.com', 'authorization', { choices: [{ delta: { content: 'openai' } }] }],
+      ['gemini', 'generativelanguage.googleapis.com', 'x-goog-api-key', { candidates: [{ content: { parts: [{ text: 'gemini' }] } }] }],
+      ['anthropic', 'api.anthropic.com', 'x-api-key', { type: 'content_block_delta', delta: { type: 'text_delta', text: 'anthropic' } }],
+    ] as const;
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      const [provider, , header, payload] = fixtures.find(f => f[1] === new URL(url).host)!;
+      assert.equal(new Headers(init.headers).get(header), (provider === 'openai' ? 'Bearer ' : '') + 'fixture-' + provider);
+      assert.equal(init.redirect, 'error');
+      assert.ok(!String(init.body).includes('fixture-'));
+      assert.ok(!url.includes('fixture-'));
+      return new Response('data: ' + JSON.stringify(payload) + '\n\n');
+    });
+    await Promise.all(fixtures.map(async ([provider]) => {
+      const llm = personalLlm(personalChat.parse({ provider, apiKey: 'fixture-' + provider, model: 'sample' }));
+      assert.equal(await llm.complete(req), provider);
+    }));
+    assert.equal(getLlm(), original);
+  });
+
+  it('rejects custom destinations and unsafe credentials, and hides provider errors', async () => {
+    const { personalChat, personalError } = await import('../src/providers/personal.js');
+    const { ProviderError } = await import('../src/providers/types.js');
+    const data = { provider: 'openai', apiKey: 'example-key', model: 'sample' };
+    for (const change of [{ provider: 'custom' }, { baseUrl: 'https://example.org' }, { apiKey: 'a\nb' }, { model: '../path' }]) {
+      assert.equal(personalChat.safeParse({ ...data, ...change }).success, false);
+    }
+    assert.doesNotMatch(personalError(new ProviderError('example-key', 401)), /example-key/);
+  });
+});
