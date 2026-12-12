@@ -129,7 +129,7 @@ record('ingest', 'injection in the vendor terms is flagged', 'aimed at an AI' in
 record('ingest', 'handbook tables detected', 'table(s) detected' in w('Nimbus Employee Handbook'))
 ext = req('GET', f"/api/documents/{ids['Nimbus Employee Handbook.pdf']}/chunks", token=A)
 ext_text = json.dumps(ext)
-record('ingest', 'empty G4 maximum cell kept in place', re.search(r'\| G4 \| Lead \| 20,00,000 \|\s+\| 90 days \|', ext_text.replace('\\n', '\n')) is not None)
+record('ingest', 'blank G4 maximum cell kept in place and marked (blank)', '| G4 | Lead | 20,00,000 | (blank) | 90 days |' in ext_text.replace('\\n', '\n'))
 
 orders = list(csv.DictReader(open(os.path.join(DOCS, 'orders.csv'))))
 by_id = {o['order_id']: o for o in orders}
